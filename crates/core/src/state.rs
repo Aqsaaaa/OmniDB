@@ -5,7 +5,7 @@ use tokio::sync::RwLock;
 
 use crate::drivers::{connect_driver, ConnectionConfig, DatabaseDriver, QueryResult, SchemaInfo};
 use crate::error::{OmniError, Result};
-use crate::manager::ProcessManager;
+use crate::manager::{BinaryManager, ProcessManager};
 use crate::security::keyring::CredentialStore;
 
 /// Shared runtime state used by both `omnidb-native` and `omnidb-server`.
@@ -15,6 +15,7 @@ pub struct AppState {
     active_drivers: Arc<RwLock<HashMap<String, Arc<dyn DatabaseDriver>>>>,
     credentials: CredentialStore,
     pub process_manager: ProcessManager,
+    pub binary_manager: BinaryManager,
 }
 
 impl AppState {
