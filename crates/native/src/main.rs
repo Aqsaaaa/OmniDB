@@ -1,4 +1,5 @@
 mod app;
+mod theme;
 mod views;
 
 use app::OmniDbApp;
@@ -11,9 +12,9 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([840.0, 540.0])
-            .with_title("OmniDB v2.0 — Native"),
+            .with_inner_size([1320.0, 820.0])
+            .with_min_inner_size([880.0, 560.0])
+            .with_title("OmniDB v2.0 — Native Studio"),
         ..Default::default()
     };
 
