@@ -1,0 +1,7 @@
+[package]
+name = "omnidb-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+omnidb-core = { path = "../core" }
