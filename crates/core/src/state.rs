@@ -5,12 +5,14 @@ use tokio::sync::RwLock;
 
 use crate::drivers::{connect_driver, ConnectionConfig, DatabaseDriver, QueryResult, SchemaInfo};
 use crate::error::{OmniError, Result};
+use crate::security::keyring::CredentialStore;
 
 /// Shared runtime state used by both `omnidb-native` and `omnidb-server`.
 #[derive(Clone, Default)]
 pub struct AppState {
     connections: Arc<RwLock<HashMap<String, ConnectionConfig>>>,
     active_drivers: Arc<RwLock<HashMap<String, Arc<dyn DatabaseDriver>>>>,
+    credentials: CredentialStore,
 }
 
 impl AppState {
@@ -19,13 +21,30 @@ impl AppState {
     }
 
     /// Save or update a connection configuration.
-    pub async fn add_connection(&self, config: ConnectionConfig) -> Result<ConnectionConfig> {
+    /// Attempts to persist any password in the OS keyring and strip it from in-memory metadata.
+    pub async fn add_connection(&self, mut config: ConnectionConfig) -> Result<ConnectionConfig> {
         if config.id.trim().is_empty() {
             return Err(OmniError::InvalidInput("connection id cannot be empty".into()));
         }
         if config.name.trim().is_empty() {
             return Err(OmniError::InvalidInput("connection name cannot be empty".into()));
         }
+
+        if let Some(password) = config.password.as_deref() {
+            if !password.is_empty() {
+                match self.credentials.store_secret(&config.id, password) {
+                    Ok(()) => {
+                        // Stored securely in OS keyring; avoid keeping plaintext copy in config.
+                        config.password = None;
+                    }
+                    Err(err) => {
+                        // ponytail: fallback keeps password in memory only when OS secret service is unavailable (headless/CI) -> require explicit opt-in encrypted local vault file
+                        eprintln!("warn: os keyring unavailable for '{}': {err}", config.id);
+                    }
+                }
+            }
+        }
+
         let mut conns = self.connections.write().await;
         conns.insert(config.id.clone(), config.clone());
         Ok(config)
@@ -45,7 +64,7 @@ impl AppState {
         drivers.keys().cloned().collect()
     }
 
-    /// Remove a connection and close its active driver if open.
+    /// Remove a connection, close its active driver if open, and delete its stored credential.
     pub async fn remove_connection(&self, id: &str) -> Result<()> {
         let removed = {
             let mut conns = self.connections.write().await;
@@ -55,18 +74,24 @@ impl AppState {
             return Err(OmniError::NotFound(format!("connection '{id}'")));
         }
         let _ = self.disconnect(id).await;
+        let _ = self.credentials.delete_secret(id);
         Ok(())
     }
 
-    /// Establish a live database connection using the saved config.
+    /// Establish a live database connection using the saved config and OS keyring secret.
     pub async fn connect(&self, id: &str) -> Result<()> {
-        let config = {
+        let mut config = {
             let conns = self.connections.read().await;
             conns
                 .get(id)
                 .cloned()
                 .ok_or_else(|| OmniError::NotFound(format!("connection '{id}'")))?
         };
+        if config.password.is_none() {
+            if let Ok(Some(secret)) = self.credentials.get_secret(id) {
+                config.password = Some(secret);
+            }
+        }
         let driver = connect_driver(&config).await?;
         let mut drivers = self.active_drivers.write().await;
         if let Some(old) = drivers.insert(id.to_string(), driver) {
@@ -142,4 +167,3 @@ mod tests {
         assert!(state.remove_connection("missing").await.is_err());
     }
 }
-
