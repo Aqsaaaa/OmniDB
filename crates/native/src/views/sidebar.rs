@@ -158,11 +158,9 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                 DockTab::LocalhostEngine => {
                     ui.strong(s.project_autoboot);
                     ui.add_space(4.0);
-                    for (name, engine, active) in [
-                        ("kargo-billing", "PostgreSQL :5432", app.local_pg_running),
-                        ("toko-legacy", "MariaDB :3306", false),
-                        ("auth-service", "MongoDB :27017", false),
-                    ] {
+                    let engines = app.local_engines.clone();
+                    for eng in &engines {
+                        let active = eng.running;
                         let stroke = if active {
                             egui::Stroke::new(1.5_f32, p.primary)
                         } else {
@@ -175,7 +173,7 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                             .inner_margin(8)
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.strong(name);
+                                    ui.strong(&eng.display_name);
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -190,7 +188,12 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                                         },
                                     );
                                 });
-                                ui.colored_label(p.on_surface_variant, engine);
+                                let port_txt = if eng.default_port == 0 {
+                                    "embedded".to_string()
+                                } else {
+                                    format!(":{}", eng.running_port.unwrap_or(eng.default_port))
+                                };
+                                ui.colored_label(p.on_surface_variant, port_txt);
                             });
                         ui.add_space(4.0);
                     }

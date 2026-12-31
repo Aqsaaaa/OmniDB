@@ -2,9 +2,12 @@ import type {
   ConnectionConfig,
   ConnectionsResponse,
   CreateConnectionPayload,
+  DatabaseEngine,
+  LocalEngineSummary,
   ManagedServiceInfo,
   QueryResult,
   SchemaInfo,
+  StartedLocalEngine,
 } from "../types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -77,6 +80,18 @@ export const api = {
     }),
 
   listServices: () => request<ManagedServiceInfo[]>("/api/local/services"),
+
+  listLocalEngines: () => request<LocalEngineSummary[]>("/api/local/engines"),
+
+  startLocalEngine: (
+    engine: DatabaseEngine,
+    port?: number,
+    autoConnect = true
+  ) =>
+    request<StartedLocalEngine>("/api/local/start", {
+      method: "POST",
+      body: JSON.stringify({ engine, port, auto_connect: autoConnect }),
+    }),
 
   stopService: (id: string) =>
     request<{ stopped: boolean; id: string }>(

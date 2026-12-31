@@ -1,14 +1,19 @@
 import { useState, type FormEvent } from "react";
-import { KeyRound, ShieldCheck, X } from "lucide-react";
+import { KeyRound, Play, ShieldCheck, X } from "lucide-react";
 import type { Dictionary } from "../i18n";
 import { api } from "../services/api";
-import type { CreateConnectionPayload, DatabaseEngine } from "../types";
+import type {
+  CreateConnectionPayload,
+  DatabaseEngine,
+  StartedLocalEngine,
+} from "../types";
 
 interface ConnectionModalProps {
   open: boolean;
   t: Dictionary;
   onClose: () => void;
   onSave: (payload: CreateConnectionPayload, connectNow: boolean) => Promise<void>;
+  onAutoStarted: (started: StartedLocalEngine) => Promise<void>;
 }
 
 const DRIVERS: { id: DatabaseEngine; label: string; port: string }[] = [
@@ -18,7 +23,13 @@ const DRIVERS: { id: DatabaseEngine; label: string; port: string }[] = [
   { id: "sqlite", label: "SQLite", port: "" },
 ];
 
-export function ConnectionModal({ open, t, onClose, onSave }: ConnectionModalProps) {
+export function ConnectionModal({
+  open,
+  t,
+  onClose,
+  onSave,
+  onAutoStarted,
+}: ConnectionModalProps) {
   const [engine, setEngine] = useState<DatabaseEngine>("postgres");
   const [name, setName] = useState("");
   const [host, setHost] = useState("127.0.0.1");
@@ -29,6 +40,7 @@ export function ConnectionModal({ open, t, onClose, onSave }: ConnectionModalPro
   const [filePath, setFilePath] = useState(":memory:");
   const [uri, setUri] = useState("");
   const [testing, setTesting] = useState(false);
+  const [startingLocal, setStartingLocal] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -87,6 +99,32 @@ export function ConnectionModal({ open, t, onClose, onSave }: ConnectionModalPro
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setTesting(false);
+    }
+  };
+
+  const isLocalHost =
+    host.trim() === "127.0.0.1" || host.trim().toLowerCase() === "localhost";
+  const showAutoStart =
+    engine !== "sqlite" &&
+    isLocalHost &&
+    error !== null &&
+    error.toLowerCase().includes("connection refused");
+
+  const activeDriverLabel =
+    DRIVERS.find((d) => d.id === engine)?.label ?? engine;
+
+  const handleAutoStart = async () => {
+    setStartingLocal(true);
+    setError(null);
+    try {
+      const targetPort = port.trim() ? Number(port.trim()) : undefined;
+      const started = await api.startLocalEngine(engine, targetPort, true);
+      await onAutoStarted(started);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStartingLocal(false);
     }
   };
 
@@ -265,8 +303,24 @@ export function ConnectionModal({ open, t, onClose, onSave }: ConnectionModalPro
             </div>
           )}
           {error && (
-            <div className="rounded-md bg-omni-error-container px-3 py-2 text-xs font-medium text-omni-on-error-container">
-              {error}
+            <div className="flex flex-col gap-2 rounded-md bg-omni-error-container px-3 py-2 text-xs font-medium text-omni-on-error-container">
+              <span className="whitespace-pre-wrap">{error}</span>
+              {showAutoStart && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-omni-error/20 pt-2">
+                  <span>{t.connModal.autoStartPrompt(activeDriverLabel)}</span>
+                  <button
+                    type="button"
+                    disabled={startingLocal}
+                    onClick={handleAutoStart}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-omni-primary px-3 py-1.5 text-xs font-semibold text-omni-on-primary hover:bg-omni-primary-hover disabled:opacity-50"
+                  >
+                    <Play className="h-3 w-3 fill-current" />
+                    {startingLocal
+                      ? t.connModal.startingBtn
+                      : t.connModal.autoStartBtn(activeDriverLabel)}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

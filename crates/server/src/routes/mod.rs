@@ -29,6 +29,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/connections/{id}/schema", get(get_schema))
         .route("/api/connections/{id}/query", post(run_query))
         .route("/api/local/services", get(list_services))
+        .route("/api/local/engines", get(list_local_engines))
+        .route("/api/local/start", post(start_local_engine_route))
         .route("/api/local/stop/{id}", post(stop_service))
         .route("/api/ws", get(ws_handler))
         .fallback(static_handler)
@@ -209,6 +211,38 @@ async fn run_query(
 async fn list_services(State(state): State<AppState>) -> Json<Value> {
     let services = state.process_manager.list_services().await;
     Json(serde_json::to_value(services).unwrap_or(Value::Array(vec![])))
+}
+
+async fn list_local_engines(State(state): State<AppState>) -> Json<Value> {
+    let engines = omnidb_core::manager::detect_local_engines(&state).await;
+    Json(serde_json::to_value(engines).unwrap_or(Value::Array(vec![])))
+}
+
+#[derive(Deserialize)]
+struct StartLocalEngineRequest {
+    engine: DatabaseEngine,
+    port: Option<u16>,
+    #[serde(default = "default_true")]
+    auto_connect: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn start_local_engine_route(
+    State(state): State<AppState>,
+    Json(req): Json<StartLocalEngineRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorBody>)> {
+    let started = omnidb_core::manager::start_local_engine(
+        &state,
+        req.engine,
+        req.port,
+        req.auto_connect,
+    )
+    .await
+    .map_err(map_error)?;
+    Ok(Json(serde_json::to_value(started).unwrap_or(Value::Null)))
 }
 
 async fn stop_service(

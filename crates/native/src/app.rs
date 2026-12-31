@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use eframe::egui;
+use omnidb_core::manager::{detect_local_engines, start_local_engine, LocalEngineSummary};
 use omnidb_core::{AppState, ConnectionConfig, DatabaseEngine, QueryResult, SchemaInfo};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -55,6 +56,9 @@ pub enum CoreCommand {
         query: String,
     },
     RefreshSchema(String),
+    RefreshLocalEngines,
+    StartLocalEngine(DatabaseEngine),
+    StopLocalEngine(String),
 }
 
 pub enum CoreEvent {
@@ -74,6 +78,7 @@ pub enum CoreEvent {
         schema: SchemaInfo,
         result: QueryResult,
     },
+    LocalEnginesUpdated(Vec<LocalEngineSummary>),
     Error(String),
 }
 
@@ -157,8 +162,7 @@ pub struct OmniDbApp {
     pub error_message: Option<String>,
     pub busy: bool,
     pub form: AddConnectionForm,
-    pub local_pg_running: bool,
-    pub local_mongo_port: u16,
+    pub local_engines: Vec<LocalEngineSummary>,
     pub erd_compact: bool,
     pub migrator_pg_output: String,
     pub diff_output: String,
@@ -264,10 +268,49 @@ impl OmniDbApp {
                             let _ = event_tx.send(CoreEvent::Error(e.to_string()));
                         }
                     },
+                    CoreCommand::RefreshLocalEngines => {
+                        let engines = detect_local_engines(&worker_state).await;
+                        let _ = event_tx.send(CoreEvent::LocalEnginesUpdated(engines));
+                    }
+                    CoreCommand::StartLocalEngine(engine) => {
+                        match start_local_engine(&worker_state, engine, None, true).await {
+                            Ok(started) => {
+                                let engines = detect_local_engines(&worker_state).await;
+                                let _ = event_tx.send(CoreEvent::LocalEnginesUpdated(engines));
+                                send_snapshot(&worker_state, &event_tx).await;
+                                if started.connected {
+                                    let id = started.connection.id.clone();
+                                    let _ = event_tx.send(CoreEvent::Connected(id.clone()));
+                                    if let Ok(schema) = worker_state.list_schema(&id).await {
+                                        let _ = event_tx.send(CoreEvent::SchemaLoaded {
+                                            connection_id: id,
+                                            schema,
+                                        });
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let _ = event_tx.send(CoreEvent::Error(e.to_string()));
+                            }
+                        }
+                    }
+                    CoreCommand::StopLocalEngine(service_id) => {
+                        match worker_state.process_manager.stop_service(&service_id).await {
+                            Ok(()) => {
+                                let engines = detect_local_engines(&worker_state).await;
+                                let _ = event_tx.send(CoreEvent::LocalEnginesUpdated(engines));
+                            }
+                            Err(e) => {
+                                let _ = event_tx.send(CoreEvent::Error(e.to_string()));
+                            }
+                        }
+                    }
                 }
                 ctx.request_repaint();
             }
         });
+
+        let _ = cmd_tx.send(CoreCommand::RefreshLocalEngines);
 
         Self {
             state,
@@ -299,8 +342,7 @@ impl OmniDbApp {
             error_message: None,
             busy: false,
             form: AddConnectionForm::default(),
-            local_pg_running: true,
-            local_mongo_port: 27017,
+            local_engines: Vec::new(),
             erd_compact: false,
             migrator_pg_output: "INTEGER GENERATED ALWAYS AS IDENTITY | BOOLEAN DEFAULT FALSE | \"users\".\"email\"".to_string(),
             diff_output: "+ ALTER TABLE \"public\".\"invoices\" ADD COLUMN \"tax_rate\" NUMERIC(5,2) NOT NULL DEFAULT 11.00;".to_string(),
@@ -408,6 +450,9 @@ impl OmniDbApp {
                     );
                     self.result = Some(result);
                     self.active_dock = DockTab::QueryEditor;
+                }
+                CoreEvent::LocalEnginesUpdated(engines) => {
+                    self.local_engines = engines;
                 }
                 CoreEvent::Error(msg) => {
                     self.error_message = Some(msg.clone());

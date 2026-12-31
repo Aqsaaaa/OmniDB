@@ -74,6 +74,25 @@ export interface ManagedServiceInfo {
   data_dir?: string | null;
 }
 
+export interface LocalEngineSummary {
+  service_id: string;
+  engine: DatabaseEngine;
+  display_name: string;
+  binary_path?: string | null;
+  installed: boolean;
+  default_port: number;
+  port_available: boolean;
+  running: boolean;
+  running_port?: number | null;
+  pid?: number | null;
+}
+
+export interface StartedLocalEngine {
+  service: ManagedServiceInfo;
+  connection: ConnectionConfig;
+  connected: boolean;
+}
+
 export interface SnapshotRecord {
   id: string;
   connectionName: string;

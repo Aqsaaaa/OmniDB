@@ -91,3 +91,4 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
             ui.monospace(&app.diff_output);
         });
 }
+

@@ -115,3 +115,4 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
             ui.monospace(preview_sql);
         });
 }
+

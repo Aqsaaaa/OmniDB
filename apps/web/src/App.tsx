@@ -16,6 +16,7 @@ import type {
   QueryResult,
   SchemaInfo,
   SnapshotRecord,
+  StartedLocalEngine,
 } from "./types";
 import { detectDestructiveSql, type DestructiveReason } from "./utils/pii";
 
@@ -307,6 +308,18 @@ export default function App() {
     setActiveSection("query");
   };
 
+  const handleLocalEngineConnected = async (started: StartedLocalEngine) => {
+    await refreshConnections();
+    setSelectedId(started.connection.id);
+    if (started.connected) {
+      await loadSchema(started.connection.id);
+      setActiveSection("query");
+      setNotice(
+        `${started.connection.name} (127.0.0.1:${started.service.port}) connected!`
+      );
+    }
+  };
+
   const sectionTitle =
     activeSection === "query"
       ? t.nav.query
@@ -446,6 +459,7 @@ export default function App() {
             <LocalhostManagerView
               t={t}
               onOpenConnModal={() => setConnModalOpen(true)}
+              onEngineConnected={handleLocalEngineConnected}
             />
           )}
           {activeSection === "erd" && (
@@ -466,6 +480,7 @@ export default function App() {
         t={t}
         onClose={() => setConnModalOpen(false)}
         onSave={handleSaveConnection}
+        onAutoStarted={handleLocalEngineConnected}
       />
 
       <DestructiveQueryModal

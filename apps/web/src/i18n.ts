@@ -113,6 +113,11 @@ export interface Dictionary {
     noLiveServices: string;
     freePort: string;
     embeddedDesc: string;
+    startAndConnect: string;
+    startingEngine: string;
+    notInstalled: string;
+    portBusy: string;
+    openInQuery: string;
   };
   erd: {
     autoLayout: string;
@@ -170,6 +175,9 @@ export interface Dictionary {
     testBtn: string;
     testingBtn: string;
     testOk: string;
+    autoStartPrompt: (engine: string) => string;
+    autoStartBtn: (engine: string) => string;
+    startingBtn: string;
     cancel: string;
     saveKeychain: string;
   };
@@ -289,6 +297,11 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       noLiveServices: "Belum ada child process aktif yang dijalankan server.",
       freePort: "Port Bebas",
       embeddedDesc: "Berjalan langsung di dalam engine sqlx tanpa daemon terpisah.",
+      startAndConnect: "Nyalakan & Hubungkan",
+      startingEngine: "Menyalakan...",
+      notInstalled: "Belum Terpasang",
+      portBusy: "Port Dipakai",
+      openInQuery: "Buka di Query Editor",
     },
     erd: {
       autoLayout: "Auto-Layout Rapi (Dagre)",
@@ -349,6 +362,10 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       testBtn: "Uji Koneksi",
       testingBtn: "Menguji...",
       testOk: "Koneksi berhasil & terverifikasi!",
+      autoStartPrompt: (engine) =>
+        `Server ${engine} lokal belum berjalan di localhost. Nyalakan otomatis tanpa sudo?`,
+      autoStartBtn: (engine) => `Nyalakan ${engine} Lokal & Hubungkan (1-Klik)`,
+      startingBtn: "Menyalakan...",
       cancel: "Batal",
       saveKeychain: "Simpan ke Keychain",
     },
@@ -468,6 +485,11 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       noLiveServices: "No active child processes spawned by the server yet.",
       freePort: "Port Free",
       embeddedDesc: "Runs directly inside the sqlx engine with no separate daemon.",
+      startAndConnect: "Start & Connect",
+      startingEngine: "Starting...",
+      notInstalled: "Not Installed",
+      portBusy: "Port In Use",
+      openInQuery: "Open in Query Editor",
     },
     erd: {
       autoLayout: "Auto-Layout (Dagre)",
@@ -528,6 +550,10 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       testBtn: "Test Connection",
       testingBtn: "Testing...",
       testOk: "Connection succeeded & verified!",
+      autoStartPrompt: (engine) =>
+        `Local ${engine} server is not running. Start it automatically without sudo?`,
+      autoStartBtn: (engine) => `Start Local ${engine} & Connect (1-Click)`,
+      startingBtn: "Starting...",
       cancel: "Cancel",
       saveKeychain: "Save to Keychain",
     },
