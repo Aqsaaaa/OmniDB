@@ -342,8 +342,16 @@ impl DatabaseDriver for PostgresDriver {
             })
             .collect();
 
+        let databases: Vec<String> = sqlx::query_scalar::<_, String>(
+            "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_else(|_| self.database.clone().into_iter().collect());
+
         Ok(SchemaInfo {
             database: self.database.clone(),
+            databases,
             tables,
         })
     }

@@ -438,6 +438,22 @@ export default function App() {
         onDisconnect={handleDisconnect}
         onDelete={handleDelete}
         onOpenConnModal={() => setConnModalOpen(true)}
+        onSelectDatabase={async (db) => {
+          if (!selectedId || !isConnected) return;
+          if (selectedConn?.engine === "maria_db" || selectedConn?.engine === "my_sql") {
+            const safeDb = db.replace(/`/g, "``");
+            setBusy(true);
+            setError(null);
+            try {
+              await api.executeQuery(selectedId, `USE \`${safeDb}\`;`, false, false);
+              await loadSchema(selectedId);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+            } finally {
+              setBusy(false);
+            }
+          }
+        }}
         onPickTable={(name) => {
           const sql =
             selectedConn?.engine === "mongo_db"

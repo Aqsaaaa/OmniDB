@@ -33,6 +33,7 @@ interface SidebarProps {
   onDisconnect: (id: string) => void;
   onDelete: (id: string) => void;
   onOpenConnModal: () => void;
+  onSelectDatabase: (db: string) => void;
   onPickTable: (tableName: string) => void;
   projects: ProjectEnvConfig[];
   projectBusy: boolean;
@@ -88,6 +89,7 @@ export function Sidebar({
   onDisconnect,
   onDelete,
   onOpenConnModal,
+  onSelectDatabase,
   onPickTable,
   projects,
   projectBusy,
@@ -279,8 +281,33 @@ export function Sidebar({
 
             <div className="flex flex-col gap-2 border-t border-omni-outline-variant pt-3">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-omni-on-surface-variant">
-                {t.sidebar.tablesLabel(selectedConn?.name ?? "local")}
+                {t.sidebar.tablesLabel(schema?.database || selectedConn?.name || "local")}
               </span>
+              {schema?.databases &&
+                schema.databases.length > 0 &&
+                (selectedConn?.engine === "maria_db" ||
+                  selectedConn?.engine === "my_sql" ||
+                  schema.databases.length > 1) && (
+                  <div className="flex flex-wrap gap-1">
+                    {schema.databases.map((db) => {
+                      const isActiveDb = schema.database === db;
+                      return (
+                        <button
+                          key={db}
+                          type="button"
+                          onClick={() => onSelectDatabase(db)}
+                          className={`rounded-sm border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                            isActiveDb
+                              ? "border-omni-primary bg-omni-primary text-omni-on-primary"
+                              : "border-omni-outline-variant bg-omni-surface-lowest text-omni-on-surface-variant hover:text-omni-on-surface"
+                          }`}
+                        >
+                          {db}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               {!schema ? (
                 <p className="text-xs text-omni-on-surface-variant">
                   {t.sidebar.connectToBrowse}
@@ -291,24 +318,30 @@ export function Sidebar({
                 </p>
               ) : (
                 <ul className="flex flex-col gap-1 font-mono text-xs">
-                  {schema.tables.map((tbl, i) => (
-                    <li key={`${tbl.schema ?? "default"}.${tbl.name}`}>
-                      <button
-                        type="button"
-                        onClick={() => onPickTable(tbl.name)}
-                        className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left transition-colors ${
-                          i === 0
-                            ? "bg-omni-surface-variant text-omni-on-surface"
-                            : "text-omni-on-surface-variant hover:bg-omni-surface-container hover:text-omni-on-surface"
-                        }`}
-                      >
-                        <span className="truncate">{tbl.name}</span>
-                        <span className="tabular-nums text-[11px] text-omni-on-surface-variant">
-                          {tbl.columns.length}c
-                        </span>
-                      </button>
-                    </li>
-                  ))}
+                  {schema.tables.map((tbl, i) => {
+                    const displayName =
+                      !schema.database && tbl.schema
+                        ? `${tbl.schema}.${tbl.name}`
+                        : tbl.name;
+                    return (
+                      <li key={`${tbl.schema ?? "default"}.${tbl.name}`}>
+                        <button
+                          type="button"
+                          onClick={() => onPickTable(displayName)}
+                          className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left transition-colors ${
+                            i === 0
+                              ? "bg-omni-surface-variant text-omni-on-surface"
+                              : "text-omni-on-surface-variant hover:bg-omni-surface-container hover:text-omni-on-surface"
+                          }`}
+                        >
+                          <span className="truncate">{displayName}</span>
+                          <span className="tabular-nums text-[11px] text-omni-on-surface-variant">
+                            {tbl.columns.length}c
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

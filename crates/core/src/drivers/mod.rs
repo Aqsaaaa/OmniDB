@@ -75,6 +75,8 @@ pub struct TableInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SchemaInfo {
     pub database: Option<String>,
+    #[serde(default)]
+    pub databases: Vec<String>,
     pub tables: Vec<TableInfo>,
 }
 

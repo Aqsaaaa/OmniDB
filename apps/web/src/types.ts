@@ -49,6 +49,7 @@ export interface TableInfo {
 
 export interface SchemaInfo {
   database?: string | null;
+  databases?: string[];
   tables: TableInfo[];
 }
 

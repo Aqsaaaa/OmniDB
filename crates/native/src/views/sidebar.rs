@@ -132,13 +132,46 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                     });
                     ui.add_space(2.0);
                     let active_engine = app.active_engine();
+                    if let (Some(schema), Some(conn_id)) = (&app.schema, app.selected_connection_id.clone()) {
+                        if matches!(
+                            active_engine,
+                            Some(DatabaseEngine::MariaDb | DatabaseEngine::MySql)
+                        ) && !schema.databases.is_empty()
+                        {
+                            ui.horizontal_wrapped(|ui| {
+                                for db in &schema.databases {
+                                    let is_active_db = schema.database.as_deref() == Some(db.as_str());
+                                    let btn = if is_active_db {
+                                        egui::Button::new(
+                                            egui::RichText::new(db).small().color(p.on_primary),
+                                        )
+                                        .fill(p.primary)
+                                    } else {
+                                        egui::Button::new(egui::RichText::new(db).small())
+                                            .fill(p.surface_low)
+                                    };
+                                    if ui.add(btn).clicked() {
+                                        pending_cmd = Some(CoreCommand::RunQuery {
+                                            connection_id: conn_id.clone(),
+                                            query: format!("USE `{}`;", db.replace('`', "``")),
+                                        });
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+                    }
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         if let Some(schema) = &app.schema {
                             for table in &schema.tables {
+                                let display_name = match (&schema.database, &table.schema) {
+                                    (None, Some(sc)) => format!("{sc}.{}", table.name),
+                                    _ => table.name.clone(),
+                                };
                                 if ui
                                     .selectable_label(
                                         false,
-                                        format!("{} ({}c)", table.name, table.columns.len()),
+                                        format!("{} ({}c)", display_name, table.columns.len()),
                                     )
                                     .clicked()
                                 {
@@ -147,7 +180,7 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                                             r#"{{"collection": "{}", "action": "find", "limit": 25}}"#,
                                             table.name
                                         ),
-                                        _ => format!("SELECT * FROM {} LIMIT 25;", table.name),
+                                        _ => format!("SELECT * FROM {} LIMIT 25;", display_name),
                                     });
                                     run_after_pick = true;
                                 }

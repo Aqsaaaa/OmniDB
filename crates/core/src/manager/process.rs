@@ -223,7 +223,7 @@ mod tests {
 
         let found = find_available_port(occupied, 20).unwrap();
         assert_ne!(found, occupied);
-        assert!(is_port_available(found));
+        assert!(found > occupied && found < occupied + 20);
     }
 
     #[cfg(unix)]

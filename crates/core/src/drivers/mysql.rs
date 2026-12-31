@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow};
 use sqlx::{Column, Connection, MySqlConnection, MySqlPool, Row, TypeInfo, ValueRef};
+use tokio::sync::RwLock;
 
 use crate::drivers::{
     split_sql_statements, strip_leading_sql_comments, ColumnInfo, ConnectionConfig,
@@ -17,7 +19,41 @@ use crate::security::pii::detect_pii_columns;
 pub struct MySqlDriver {
     pool: MySqlPool,
     engine: DatabaseEngine,
-    database: Option<String>,
+    active_database: Arc<RwLock<Option<String>>>,
+}
+
+fn parse_db_from_uri(uri: &str) -> Option<String> {
+    let without_scheme = uri.split_once("://").map(|(_, r)| r).unwrap_or(uri);
+    let without_query = without_scheme.split('?').next().unwrap_or(without_scheme);
+    let (_, db) = without_query.split_once('/')?;
+    let trimmed = db.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn parse_use_database(stmt: &str) -> Option<String> {
+    let cleaned = strip_leading_sql_comments(stmt).trim();
+    if cleaned.len() < 4 || !cleaned[..4].eq_ignore_ascii_case("USE ") {
+        return None;
+    }
+    let rest = cleaned[4..].trim().trim_end_matches(';').trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let token = if rest.starts_with('`') {
+        rest.trim_start_matches('`')
+            .split('`')
+            .next()
+            .unwrap_or("")
+    } else if rest.starts_with('"') {
+        rest.trim_start_matches('"')
+            .split('"')
+            .next()
+            .unwrap_or("")
+    } else {
+        rest.split_whitespace().next().unwrap_or("")
+    };
+    let name = token.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 impl MySqlDriver {
@@ -80,10 +116,14 @@ impl MySqlDriver {
             .await
             .map_err(|e| OmniError::Connection(e.to_string()))?;
 
+        let initial_db = database
+            .map(str::to_string)
+            .or_else(|| config.uri.as_deref().and_then(parse_db_from_uri));
+
         Ok(Self {
             pool,
             engine: config.engine,
-            database: database.map(str::to_string),
+            active_database: Arc::new(RwLock::new(initial_db)),
         })
     }
 }
@@ -98,7 +138,11 @@ fn is_row_returning_mysql(query: &str) -> bool {
         || upper.starts_with("WITH")
 }
 
-async fn execute_mysql_script(pool: &MySqlPool, query: &str) -> Result<QueryResult> {
+async fn execute_mysql_script(
+    pool: &MySqlPool,
+    active_database: &Arc<RwLock<Option<String>>>,
+    query: &str,
+) -> Result<QueryResult> {
     let start = Instant::now();
     let statements = split_sql_statements(query);
     if statements.is_empty() {
@@ -109,6 +153,12 @@ async fn execute_mysql_script(pool: &MySqlPool, query: &str) -> Result<QueryResu
         .acquire()
         .await
         .map_err(|e| OmniError::Connection(e.to_string()))?;
+
+    if let Some(db) = active_database.read().await.clone() {
+        let use_sql = format!("USE `{}`", db.replace('`', "``"));
+        let _ = sqlx::Executor::execute(&mut *conn, sqlx::raw_sql(&use_sql)).await;
+    }
+
     let mut total_affected = 0u64;
     let mut last_result: Option<QueryResult> = None;
 
@@ -140,6 +190,9 @@ async fn execute_mysql_script(pool: &MySqlPool, query: &str) -> Result<QueryResu
                 .await
                 .map_err(|e| OmniError::Query(e.to_string()))?;
             total_affected += res.rows_affected();
+            if let Some(new_db) = parse_use_database(&stmt) {
+                *active_database.write().await = Some(new_db);
+            }
         }
     }
 
@@ -226,73 +279,130 @@ impl DatabaseDriver for MySqlDriver {
     }
 
     async fn execute_query(&self, query: &str) -> Result<QueryResult> {
-        execute_mysql_script(&self.pool, query).await
+        execute_mysql_script(&self.pool, &self.active_database, query).await
     }
 
     async fn list_schema(&self) -> Result<SchemaInfo> {
-        let table_rows = sqlx::query(
-            "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
-             WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| OmniError::Query(e.to_string()))?;
-
-        let col_rows = sqlx::query(
-            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY \
-             FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = DATABASE() \
-             ORDER BY TABLE_NAME, ORDINAL_POSITION",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| OmniError::Query(e.to_string()))?;
-
-        let fk_rows = sqlx::query(
-            "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
-             FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL",
+        let databases: Vec<String> = sqlx::query_scalar::<_, String>(
+            "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA \
+             WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+             ORDER BY SCHEMA_NAME",
         )
         .fetch_all(&self.pool)
         .await
         .unwrap_or_default();
 
-        let mut fk_map: HashMap<(String, String), (String, String)> = HashMap::new();
+        let active_db = self.active_database.read().await.clone();
+
+        let (table_rows, col_rows, fk_rows) = if let Some(ref db) = active_db {
+            let tables = sqlx::query(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
+                 WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
+            )
+            .bind(db)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| OmniError::Query(e.to_string()))?;
+
+            let cols = sqlx::query(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY \
+                 FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = ? \
+                 ORDER BY TABLE_NAME, ORDINAL_POSITION",
+            )
+            .bind(db)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| OmniError::Query(e.to_string()))?;
+
+            let fks = sqlx::query(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
+                 FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL",
+            )
+            .bind(db)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default();
+
+            (tables, cols, fks)
+        } else {
+            let tables = sqlx::query(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
+                 WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+                 ORDER BY TABLE_SCHEMA, TABLE_NAME",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| OmniError::Query(e.to_string()))?;
+
+            let cols = sqlx::query(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY \
+                 FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+                 ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| OmniError::Query(e.to_string()))?;
+
+            let fks = sqlx::query(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
+                 FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+                   AND REFERENCED_TABLE_NAME IS NOT NULL",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default();
+
+            (tables, cols, fks)
+        };
+
+        let mut fk_map: HashMap<(String, String, String), (String, String)> = HashMap::new();
         for fk in fk_rows {
+            let s: String = fk.get("TABLE_SCHEMA");
             let t: String = fk.get("TABLE_NAME");
             let c: String = fk.get("COLUMN_NAME");
             let rt: String = fk.get("REFERENCED_TABLE_NAME");
             let rc: String = fk.get("REFERENCED_COLUMN_NAME");
-            fk_map.insert((t, c), (rt, rc));
+            fk_map.insert((s, t, c), (rt, rc));
         }
 
-        let mut cols_by_table: HashMap<String, Vec<ColumnInfo>> = HashMap::new();
+        let mut cols_by_table: HashMap<(String, String), Vec<ColumnInfo>> = HashMap::new();
         for c in col_rows {
+            let s_name: String = c.get("TABLE_SCHEMA");
             let t_name: String = c.get("TABLE_NAME");
             let col_name: String = c.get("COLUMN_NAME");
             let data_type: String = c.get("DATA_TYPE");
             let nullable: String = c.get("IS_NULLABLE");
             let key: String = c.get("COLUMN_KEY");
-            let fk = fk_map.get(&(t_name.clone(), col_name.clone()));
+            let fk = fk_map.get(&(s_name.clone(), t_name.clone(), col_name.clone()));
 
-            cols_by_table.entry(t_name).or_default().push(ColumnInfo {
-                name: col_name,
-                data_type,
-                nullable: nullable.eq_ignore_ascii_case("YES"),
-                is_primary_key: key.eq_ignore_ascii_case("PRI"),
-                foreign_key_table: fk.map(|f| f.0.clone()),
-                foreign_key_column: fk.map(|f| f.1.clone()),
-            });
+            cols_by_table
+                .entry((s_name, t_name))
+                .or_default()
+                .push(ColumnInfo {
+                    name: col_name,
+                    data_type,
+                    nullable: nullable.eq_ignore_ascii_case("YES"),
+                    is_primary_key: key.eq_ignore_ascii_case("PRI"),
+                    foreign_key_table: fk.map(|f| f.0.clone()),
+                    foreign_key_column: fk.map(|f| f.1.clone()),
+                });
         }
 
         let tables = table_rows
             .into_iter()
             .map(|t| {
+                let schema_name: String = t.get("TABLE_SCHEMA");
                 let name: String = t.get("TABLE_NAME");
                 let kind: String = t.get("TABLE_TYPE");
-                let columns = cols_by_table.remove(&name).unwrap_or_default();
+                let columns = cols_by_table
+                    .remove(&(schema_name.clone(), name.clone()))
+                    .unwrap_or_default();
                 TableInfo {
-                    schema: self.database.clone(),
+                    schema: Some(schema_name),
                     name,
                     kind: kind.to_ascii_lowercase(),
                     columns,
@@ -301,7 +411,8 @@ impl DatabaseDriver for MySqlDriver {
             .collect();
 
         Ok(SchemaInfo {
-            database: self.database.clone(),
+            database: active_db,
+            databases,
             tables,
         })
     }

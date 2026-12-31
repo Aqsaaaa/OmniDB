@@ -264,6 +264,7 @@ impl DatabaseDriver for SqliteDriver {
 
         Ok(SchemaInfo {
             database: self.database.clone(),
+            databases: self.database.clone().into_iter().collect(),
             tables,
         })
     }

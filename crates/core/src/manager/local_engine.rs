@@ -625,6 +625,48 @@ mod tests {
         assert_eq!(multi.columns, vec!["id", "name"]);
         assert_eq!(multi.rows.len(), 1);
 
+        // Verify server-level connection (database: None) discovers all user DBs and persists USE.
+        let srv_cfg = ConnectionConfig {
+            id: "mariadb-no-db".into(),
+            name: "MariaDB Server".into(),
+            engine: DatabaseEngine::MariaDb,
+            host: Some("127.0.0.1".into()),
+            port: Some(started.service.port),
+            username: Some("root".into()),
+            password: None,
+            database: None,
+            file_path: None,
+            uri: None,
+        };
+        state.add_connection(srv_cfg).await.unwrap();
+        state.connect("mariadb-no-db").await.unwrap();
+
+        let initial_schema = state.list_schema("mariadb-no-db").await.unwrap();
+        assert!(initial_schema.databases.contains(&"omnidb".to_string()));
+        assert!(initial_schema.tables.iter().any(|t| t.name == "multi_a"));
+
+        state
+            .execute_query(
+                "mariadb-no-db",
+                "CREATE DATABASE IF NOT EXISTS db_penjualan; \
+                 USE db_penjualan; \
+                 CREATE TABLE pelanggan (id INT PRIMARY KEY, nama VARCHAR(50)); \
+                 INSERT INTO pelanggan VALUES (1, 'Budi');",
+            )
+            .await
+            .unwrap();
+
+        let selected = state
+            .execute_query("mariadb-no-db", "SELECT * FROM pelanggan")
+            .await
+            .unwrap();
+        assert_eq!(selected.rows.len(), 1);
+
+        let after_schema = state.list_schema("mariadb-no-db").await.unwrap();
+        assert_eq!(after_schema.database.as_deref(), Some("db_penjualan"));
+        assert!(after_schema.databases.contains(&"db_penjualan".to_string()));
+        assert!(after_schema.tables.iter().any(|t| t.name == "pelanggan"));
+
         state.process_manager.shutdown_all().await;
         let _ = std::fs::remove_dir_all(&temp_root);
     }

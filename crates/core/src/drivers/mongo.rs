@@ -353,6 +353,7 @@ impl DatabaseDriver for MongoDriver {
 
         Ok(SchemaInfo {
             database: Some(self.database.clone()),
+            databases: vec![self.database.clone()],
             tables,
         })
     }
