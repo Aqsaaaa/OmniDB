@@ -87,7 +87,18 @@ impl AppState {
     }
 
     /// Establish a live database connection using the saved config and OS keyring secret.
+    /// Automatically boots a local zero-sudo MariaDB/MySQL/PostgreSQL instance when
+    /// connecting to a stopped localhost port fails with `Connection refused`.
     pub async fn connect(&self, id: &str) -> Result<()> {
+        let data_root = crate::manager::local_engine::default_data_root();
+        self.connect_with_data_root(id, &data_root).await
+    }
+
+    pub(crate) async fn connect_with_data_root(
+        &self,
+        id: &str,
+        data_root: &std::path::Path,
+    ) -> Result<()> {
         let mut config = {
             let conns = self.connections.read().await;
             conns
@@ -100,7 +111,65 @@ impl AppState {
                 config.password = Some(secret);
             }
         }
-        let driver = connect_driver(&config).await?;
+        let driver = match connect_driver(&config).await {
+            Ok(driver) => driver,
+            Err(first_err) => {
+                let refused = first_err
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains("connection refused");
+                let target_port = config.port.unwrap_or(match config.engine {
+                    crate::drivers::DatabaseEngine::Postgres => 5432,
+                    _ => 3306,
+                });
+                let can_autoboot = refused
+                    && is_localhost_connection(&config)
+                    && crate::manager::find_binary(self, config.engine).is_some()
+                    && crate::manager::is_port_available(target_port);
+                if !can_autoboot {
+                    return Err(first_err);
+                }
+
+                let started = Box::pin(crate::manager::start_local_engine_in(
+                    self,
+                    config.engine,
+                    config.port,
+                    false,
+                    data_root,
+                ))
+                .await?;
+
+                let mut retry_cfg = config.clone();
+                retry_cfg.port = Some(started.service.port);
+                let host_is_local = retry_cfg
+                    .host
+                    .as_deref()
+                    .map(|h| h.trim().is_empty() || h.trim().eq_ignore_ascii_case("localhost"))
+                    .unwrap_or(true);
+                if host_is_local {
+                    retry_cfg.host = Some("127.0.0.1".to_string());
+                }
+
+                let mut last_err = first_err;
+                let mut connected_driver = None;
+                for _ in 0..4 {
+                    match connect_driver(&retry_cfg).await {
+                        Ok(drv) => {
+                            connected_driver = Some(drv);
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = e;
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        }
+                    }
+                }
+                match connected_driver {
+                    Some(drv) => drv,
+                    None => return Err(last_err),
+                }
+            }
+        };
         let mut drivers = self.active_drivers.write().await;
         if let Some(old) = drivers.insert(id.to_string(), driver) {
             let _ = old.close().await;
@@ -204,6 +273,25 @@ impl AppState {
     }
 }
 
+fn is_localhost_connection(config: &ConnectionConfig) -> bool {
+    if !matches!(
+        config.engine,
+        crate::drivers::DatabaseEngine::MariaDb
+            | crate::drivers::DatabaseEngine::MySql
+            | crate::drivers::DatabaseEngine::Postgres
+    ) {
+        return false;
+    }
+    if let Some(uri) = config.uri.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = uri.to_ascii_lowercase();
+        if !lower.contains("127.0.0.1") && !lower.contains("localhost") {
+            return false;
+        }
+    }
+    let host = config.host.as_deref().unwrap_or("").trim();
+    host.is_empty() || host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +321,51 @@ mod tests {
         state.remove_connection("c1").await.unwrap();
         assert!(state.list_connections().await.is_empty());
         assert!(state.remove_connection("missing").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn auto_boots_local_mariadb_on_connection_refused() {
+        let state = AppState::new();
+        if crate::manager::find_binary(&state, DatabaseEngine::MariaDb).is_none()
+            || std::process::Command::new("which")
+                .arg("mariadb-install-db")
+                .output()
+                .map(|o| !o.status.success())
+                .unwrap_or(true)
+        {
+            return;
+        }
+
+        let temp_root =
+            std::env::temp_dir().join(format!("omnidb-autoboot-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+
+        let cfg = ConnectionConfig {
+            id: "local-mariadb-root".into(),
+            name: "MariaDB Local".into(),
+            engine: DatabaseEngine::MariaDb,
+            host: Some("127.0.0.1".into()),
+            port: Some(33307),
+            username: Some("root".into()),
+            password: None,
+            database: None,
+            file_path: None,
+            uri: None,
+        };
+        state.add_connection(cfg).await.unwrap();
+
+        state
+            .connect_with_data_root("local-mariadb-root", &temp_root)
+            .await
+            .unwrap();
+        let res = state
+            .execute_query("local-mariadb-root", "SELECT 1 AS ok")
+            .await
+            .unwrap();
+        assert_eq!(res.columns, vec!["ok"]);
+        assert_eq!(res.rows.len(), 1);
+
+        state.process_manager.shutdown_all().await;
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

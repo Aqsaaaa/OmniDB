@@ -102,7 +102,7 @@ pub fn find_binary(state: &AppState, engine: DatabaseEngine) -> Option<PathBuf> 
     search_binary_by_names(candidate_names_for(engine))
 }
 
-fn default_data_root() -> PathBuf {
+pub(crate) fn default_data_root() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("omnidb")
@@ -322,6 +322,8 @@ CREATE USER IF NOT EXISTS 'omnidb'@'127.0.0.1' IDENTIFIED BY 'omnidb';\n\
 GRANT ALL PRIVILEGES ON *.* TO 'omnidb'@'127.0.0.1' WITH GRANT OPTION;\n\
 CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '';\n\
 GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\n\
+CREATE USER IF NOT EXISTS 'root'@'localhost' IDENTIFIED BY '';\n\
+GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION;\n\
 FLUSH PRIVILEGES;\n";
             std::fs::write(&init_sql_path, init_sql)?;
 

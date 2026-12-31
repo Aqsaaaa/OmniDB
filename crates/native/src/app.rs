@@ -167,7 +167,7 @@ impl Default for AddConnectionForm {
             engine: DatabaseEngine::Postgres,
             host: "127.0.0.1".to_string(),
             port: "5432".to_string(),
-            username: "omnidb_admin".to_string(),
+            username: "postgres".to_string(),
             password: String::new(),
             database: String::new(),
             file_path: ":memory:".to_string(),
@@ -254,6 +254,8 @@ impl OmniDbApp {
                             match connect_res {
                                 Ok(()) => {
                                     let _ = event_tx.send(CoreEvent::Connected(saved.id.clone()));
+                                    let engines = detect_local_engines(&worker_state).await;
+                                    let _ = event_tx.send(CoreEvent::LocalEnginesUpdated(engines));
                                     if let Ok(schema) = worker_state.list_schema(&saved.id).await {
                                         let _ = event_tx.send(CoreEvent::SchemaLoaded {
                                             connection_id: saved.id,
@@ -299,6 +301,8 @@ impl OmniDbApp {
                         Ok(()) => {
                             send_snapshot(&worker_state, &event_tx).await;
                             let _ = event_tx.send(CoreEvent::Connected(id.clone()));
+                            let engines = detect_local_engines(&worker_state).await;
+                            let _ = event_tx.send(CoreEvent::LocalEnginesUpdated(engines));
                             if let Ok(schema) = worker_state.list_schema(&id).await {
                                 let _ = event_tx.send(CoreEvent::SchemaLoaded {
                                     connection_id: id,

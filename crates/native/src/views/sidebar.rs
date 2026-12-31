@@ -62,12 +62,13 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                                         } else {
                                             egui::RichText::new(&conn.name)
                                         };
-                                        if ui.selectable_label(is_selected, label).clicked()
-                                            && is_active
-                                        {
+                                        if ui.selectable_label(is_selected, label).clicked() {
                                             app.selected_connection_id = Some(conn.id.clone());
-                                            pending_cmd =
-                                                Some(CoreCommand::RefreshSchema(conn.id.clone()));
+                                            if is_active {
+                                                pending_cmd = Some(CoreCommand::RefreshSchema(
+                                                    conn.id.clone(),
+                                                ));
+                                            }
                                         }
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
@@ -95,6 +96,7 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                                                     Some(CoreCommand::Disconnect(conn.id.clone()));
                                             }
                                         } else if ui.small_button(s.connect).clicked() {
+                                            app.selected_connection_id = Some(conn.id.clone());
                                             pending_cmd =
                                                 Some(CoreCommand::Connect(conn.id.clone()));
                                         }
@@ -284,6 +286,18 @@ pub fn show_add_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
                     if ui.add(btn).clicked() {
                         app.form.engine = engine;
                         app.form.port = default_port.to_string();
+                        if matches!(
+                            app.form.username.as_str(),
+                            "" | "postgres" | "root" | "omnidb_admin"
+                        ) {
+                            app.form.username = match engine {
+                                DatabaseEngine::Postgres => "postgres".to_string(),
+                                DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
+                                    "root".to_string()
+                                }
+                                DatabaseEngine::MongoDb | DatabaseEngine::Sqlite => String::new(),
+                            };
+                        }
                     }
                 }
             });
