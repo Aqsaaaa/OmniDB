@@ -10,6 +10,8 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of OmniDB is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <Icon Id="OmniDbIcon.ico" SourceFile="assets\omnidb.ico" />
+    <Property Id="ARPPRODUCTICON" Value="OmniDbIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Aqsaaaa/OmniDB" />
     <Property Id="ARPCOMMENTS" Value="Universal Database Client and Zero-Sudo Localhost Engine Manager" />
 
@@ -45,13 +47,15 @@
           Name="OmniDB (Desktop)"
           Description="Launch OmniDB native desktop client"
           Target="[INSTALLFOLDER]omnidb-native.exe"
-          WorkingDirectory="INSTALLFOLDER" />
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="OmniDbIcon.ico" />
         <Shortcut
           Id="OmniDbServerMenuShortcut"
           Name="OmniDB (Web Server)"
           Description="Start OmniDB local WebGUI server"
           Target="[INSTALLFOLDER]omnidb-server.exe"
-          WorkingDirectory="INSTALLFOLDER" />
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="OmniDbIcon.ico" />
         <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
         <RegistryValue
           Root="HKCU"
@@ -70,7 +74,8 @@
           Name="OmniDB"
           Description="Launch OmniDB Universal Database Client"
           Target="[INSTALLFOLDER]omnidb-native.exe"
-          WorkingDirectory="INSTALLFOLDER" />
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="OmniDbIcon.ico" />
         <RegistryValue
           Root="HKCU"
           Key="Software\OmniDB\DesktopShortcut"

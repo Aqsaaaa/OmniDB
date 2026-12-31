@@ -13,10 +13,17 @@ fn main() -> eframe::Result<()> {
     let runtime = tokio::runtime::Runtime::new().expect("failed to start tokio runtime");
     let state = AppState::default_persistent();
 
+    let icon = egui::IconData {
+        rgba: include_bytes!("../../../assets/icon-64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([920.0, 600.0])
+            .with_icon(icon)
             .with_title("omnidb-native v1.0"),
         ..Default::default()
     };

@@ -2,7 +2,8 @@ fn main() {
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
-        res.set("ProductName", "OmniDB")
+        res.set_icon("../../assets/omnidb.ico")
+            .set("ProductName", "OmniDB")
             .set("FileDescription", "OmniDB Universal Database Client")
             .set("CompanyName", "OmniDB")
             .set("OriginalFilename", "omnidb-native.exe")
@@ -11,3 +12,4 @@ fn main() {
             .expect("failed to compile Windows resource metadata");
     }
 }
+

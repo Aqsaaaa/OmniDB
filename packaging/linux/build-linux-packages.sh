@@ -26,14 +26,18 @@ install -m 0755 "${BIN_DIR}/omnidb-native" "${TAR_STAGE}/omnidb-native"
 install -m 0755 "${BIN_DIR}/omnidb-server" "${TAR_STAGE}/omnidb-server"
 install -m 0755 "${PKG_DIR}/install.sh" "${TAR_STAGE}/install.sh"
 install -m 0644 "${PKG_DIR}/omnidb.desktop" "${TAR_STAGE}/omnidb.desktop"
+install -m 0644 "${ROOT_DIR}/assets/omnidb-icon.png" "${TAR_STAGE}/omnidb.png"
 tar -C "${WORK}" -czf "${DIST_DIR}/omnidb-v${VERSION}-linux-x86_64.tar.gz" "omnidb-v${VERSION}-linux-x86_64"
 
 # 2. Debian package (.deb)
 DEB_STAGE="${WORK}/omnidb_${VERSION}_amd64"
-mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/bin" "${DEB_STAGE}/usr/share/applications"
+mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/bin" "${DEB_STAGE}/usr/share/applications" \
+  "${DEB_STAGE}/usr/share/icons/hicolor/256x256/apps" "${DEB_STAGE}/usr/share/pixmaps"
 install -m 0755 "${BIN_DIR}/omnidb-native" "${DEB_STAGE}/usr/bin/omnidb-native"
 install -m 0755 "${BIN_DIR}/omnidb-server" "${DEB_STAGE}/usr/bin/omnidb-server"
 install -m 0644 "${PKG_DIR}/omnidb.desktop" "${DEB_STAGE}/usr/share/applications/omnidb.desktop"
+install -m 0644 "${ROOT_DIR}/assets/omnidb-icon.png" "${DEB_STAGE}/usr/share/icons/hicolor/256x256/apps/omnidb.png"
+install -m 0644 "${ROOT_DIR}/assets/omnidb-icon.png" "${DEB_STAGE}/usr/share/pixmaps/omnidb.png"
 
 cat > "${DEB_STAGE}/DEBIAN/control" <<EOF
 Package: omnidb
@@ -57,6 +61,7 @@ if command -v rpmbuild >/dev/null 2>&1; then
   cp "${BIN_DIR}/omnidb-native" "${RPM_TOP}/SOURCES/"
   cp "${BIN_DIR}/omnidb-server" "${RPM_TOP}/SOURCES/"
   cp "${PKG_DIR}/omnidb.desktop" "${RPM_TOP}/SOURCES/"
+  cp "${ROOT_DIR}/assets/omnidb-icon.png" "${RPM_TOP}/SOURCES/omnidb.png"
 
   cat > "${RPM_TOP}/SPECS/omnidb.spec" <<EOF
 Name:           omnidb
@@ -70,6 +75,7 @@ BuildArch:      x86_64
 Source0:        omnidb-native
 Source1:        omnidb-server
 Source2:        omnidb.desktop
+Source3:        omnidb.png
 
 %description
 Includes omnidb-native (pure Rust egui desktop app) and omnidb-server
@@ -78,14 +84,20 @@ Includes omnidb-native (pure Rust egui desktop app) and omnidb-server
 %install
 mkdir -p %{buildroot}%{_bindir}
 mkdir -p %{buildroot}%{_datadir}/applications
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/256x256/apps
+mkdir -p %{buildroot}%{_datadir}/pixmaps
 install -m 0755 %{SOURCE0} %{buildroot}%{_bindir}/omnidb-native
 install -m 0755 %{SOURCE1} %{buildroot}%{_bindir}/omnidb-server
 install -m 0644 %{SOURCE2} %{buildroot}%{_datadir}/applications/omnidb.desktop
+install -m 0644 %{SOURCE3} %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/omnidb.png
+install -m 0644 %{SOURCE3} %{buildroot}%{_datadir}/pixmaps/omnidb.png
 
 %files
 %{_bindir}/omnidb-native
 %{_bindir}/omnidb-server
 %{_datadir}/applications/omnidb.desktop
+%{_datadir}/icons/hicolor/256x256/apps/omnidb.png
+%{_datadir}/pixmaps/omnidb.png
 EOF
 
   rpmbuild --define "_topdir ${RPM_TOP}" -bb "${RPM_TOP}/SPECS/omnidb.spec"

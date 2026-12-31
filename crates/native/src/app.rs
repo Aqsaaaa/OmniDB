@@ -225,6 +225,7 @@ pub struct OmniDbApp {
     event_rx: mpsc::UnboundedReceiver<CoreEvent>,
     pub theme: ThemeMode,
     pub locale: Locale,
+    logo_texture: Option<egui::TextureHandle>,
     pub active_dock: DockTab,
     pub result_tab: ResultTab,
     pub migrator_tab: MigratorTab,
@@ -488,6 +489,7 @@ impl OmniDbApp {
             event_rx,
             theme: initial_theme,
             locale: Locale::Id,
+            logo_texture: None,
             active_dock: DockTab::QueryEditor,
             result_tab: ResultTab::Table,
             migrator_tab: MigratorTab::Export,
@@ -717,15 +719,17 @@ impl eframe::App for OmniDbApp {
                     egui::Stroke::new(1.0_f32, p.outline_variant),
                 );
                 ui.vertical_centered(|ui| {
-                    let (logo_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
-                    ui.painter().rect_filled(logo_rect, 8.0, p.primary);
-                    ui.painter().text(
-                        logo_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "OD",
-                        egui::FontId::proportional(15.0),
-                        p.on_primary,
+                    let logo = self.logo_texture.get_or_insert_with(|| {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [64, 64],
+                            include_bytes!("../../../assets/icon-64.rgba"),
+                        );
+                        ctx.load_texture("omnidb_logo", image, egui::TextureOptions::LINEAR)
+                    });
+                    ui.add(
+                        egui::Image::new(&*logo)
+                            .fit_to_exact_size(egui::vec2(40.0, 40.0))
+                            .corner_radius(8),
                     );
 
                     ui.add_space(18.0);

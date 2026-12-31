@@ -1,3 +1,5 @@
+<p><img src="assets/omnidb-icon.png" alt="OmniDB Logo" width="72" /></p>
+
 # OmniDB v1.0
 
 A high-performance, universal database client and zero-`sudo` localhost engine manager powered by a **shared Rust core** (`omnidb-core`) driving two frontends:

@@ -155,12 +155,12 @@ export function Sidebar({
       {/* Compact Icon Rail (64px) */}
       <aside className="flex w-16 shrink-0 flex-col items-center justify-between border-r border-omni-outline-variant bg-omni-surface-lowest py-4">
         <div className="flex flex-col items-center gap-6">
-          <div
-            className="flex h-10 w-10 items-center justify-center rounded-md bg-omni-primary font-headline text-[15px] font-bold text-omni-on-primary"
+          <img
+            src="/omnidb-icon.png"
+            alt="OmniDB"
             title="OmniDB v1.0"
-          >
-            OD
-          </div>
+            className="h-10 w-10 rounded-lg object-contain"
+          />
           <nav aria-label="Main navigation" className="flex flex-col items-center gap-2">
             {navItems.map((item) => {
               const Icon = item.icon;

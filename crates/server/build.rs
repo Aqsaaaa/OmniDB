@@ -12,7 +12,8 @@ fn main() {
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
-        res.set("ProductName", "OmniDB")
+        res.set_icon("../../assets/omnidb.ico")
+            .set("ProductName", "OmniDB")
             .set("FileDescription", "OmniDB Web Server")
             .set("CompanyName", "OmniDB")
             .set("OriginalFilename", "omnidb-server.exe")

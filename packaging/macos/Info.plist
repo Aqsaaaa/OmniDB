@@ -8,6 +8,8 @@
   <string>OmniDB</string>
   <key>CFBundleExecutable</key>
   <string>omnidb-native</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>dev.omnidb.desktop</string>
   <key>CFBundleInfoDictionaryVersion</key>

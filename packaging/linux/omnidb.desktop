@@ -5,6 +5,7 @@ Name=OmniDB
 GenericName=Database Client
 Comment=Universal Database Client & Localhost Engine Manager
 Exec=omnidb-native
+Icon=omnidb
 Terminal=false
 Categories=Development;Database;
 StartupNotify=true
