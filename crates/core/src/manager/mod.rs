@@ -1,6 +1,7 @@
 pub mod binary;
 pub mod local_engine;
 pub mod process;
+pub mod workspace;
 
 pub use binary::{
     resolve_spec, BinaryManager, BinarySpec, Platform, ProgressCallback, TargetArch, TargetOs,
@@ -12,3 +13,4 @@ pub use local_engine::{
 pub use process::{
     find_available_port, is_port_available, ManagedServiceInfo, ProcessManager, ServiceStatus,
 };
+pub use workspace::{parse_env_content, scan_project_dir, ProjectEnvConfig, WorkspaceManager};

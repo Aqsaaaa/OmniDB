@@ -40,6 +40,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/local/engines", get(list_local_engines))
         .route("/api/local/start", post(start_local_engine_route))
         .route("/api/local/stop/{id}", post(stop_service))
+        .route("/api/workspace/projects", get(list_workspace_projects))
+        .route("/api/workspace/scan", post(scan_workspace_project))
+        .route("/api/workspace/activate", post(activate_workspace_project))
         .route("/api/ws", get(ws_handler))
         .fallback(static_handler)
         .with_state(state)
@@ -323,6 +326,49 @@ async fn stop_service(
         .await
         .map_err(map_error)?;
     Ok(Json(json!({ "stopped": true, "id": id })))
+}
+
+async fn list_workspace_projects(State(state): State<AppState>) -> Json<Value> {
+    let projects = state.workspace_manager.list_projects().await;
+    Json(serde_json::to_value(projects).unwrap_or(Value::Array(vec![])))
+}
+
+#[derive(Deserialize)]
+struct ScanWorkspaceRequest {
+    path: String,
+}
+
+async fn scan_workspace_project(
+    State(state): State<AppState>,
+    Json(req): Json<ScanWorkspaceRequest>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<ErrorBody>)> {
+    let dir = std::path::PathBuf::from(req.path.trim());
+    let parsed = omnidb_core::manager::scan_project_dir(&dir).map_err(map_error)?;
+    let saved = state.workspace_manager.register_project(parsed).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(saved).unwrap_or(Value::Null)),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ActivateWorkspaceRequest {
+    id: String,
+}
+
+async fn activate_workspace_project(
+    State(state): State<AppState>,
+    Json(req): Json<ActivateWorkspaceRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorBody>)> {
+    let (project, started) = state
+        .workspace_manager
+        .activate_project(&state, &req.id)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(json!({
+        "project": project,
+        "started": started
+    })))
 }
 
 #[derive(Deserialize)]

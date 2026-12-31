@@ -5,7 +5,7 @@ use tokio::sync::RwLock;
 
 use crate::drivers::{connect_driver, ConnectionConfig, DatabaseDriver, QueryResult, SchemaInfo};
 use crate::error::{OmniError, Result};
-use crate::manager::{BinaryManager, ProcessManager};
+use crate::manager::{BinaryManager, ProcessManager, WorkspaceManager};
 use crate::security::keyring::CredentialStore;
 use crate::snapshot::{
     detect_destructive_query, RollbackReport, SnapshotManager, SnapshotMetadata,
@@ -20,6 +20,7 @@ pub struct AppState {
     pub process_manager: ProcessManager,
     pub binary_manager: BinaryManager,
     pub snapshot_manager: SnapshotManager,
+    pub workspace_manager: WorkspaceManager,
 }
 
 impl AppState {
