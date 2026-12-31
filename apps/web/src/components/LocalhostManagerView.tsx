@@ -344,3 +344,4 @@ export function LocalhostManagerView({ t, onOpenConnModal }: LocalhostManagerVie
     </div>
   );
 }
+

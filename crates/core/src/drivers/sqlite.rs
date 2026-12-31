@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -49,6 +49,7 @@ impl SqliteDriver {
         let max_conns = if target == ":memory:" { 1 } else { 5 };
         let pool = SqlitePoolOptions::new()
             .max_connections(max_conns)
+            .acquire_timeout(Duration::from_secs(8))
             .connect_with(opts)
             .await
             .map_err(|e| OmniError::Connection(e.to_string()))?;

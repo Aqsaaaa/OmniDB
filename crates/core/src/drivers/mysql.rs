@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow};
-use sqlx::{Column, MySqlPool, Row, TypeInfo, ValueRef};
+use sqlx::{Column, Connection, MySqlConnection, MySqlPool, Row, TypeInfo, ValueRef};
 
 use crate::drivers::{
     ColumnInfo, ConnectionConfig, DatabaseDriver, DatabaseEngine, QueryResult, SchemaInfo,
@@ -22,25 +22,60 @@ pub struct MySqlDriver {
 
 impl MySqlDriver {
     pub async fn connect(config: &ConnectionConfig) -> Result<Self> {
-        let opts = if let Some(uri) = config.uri.as_deref().filter(|s| !s.trim().is_empty()) {
-            MySqlConnectOptions::from_str(uri.trim())
-                .map_err(|e| OmniError::Connection(e.to_string()))?
+        let host = config
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("127.0.0.1");
+        let port = config.port.unwrap_or(3306);
+        let username = config
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("root");
+        let database = config
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (opts, target) = if let Some(uri) = config.uri.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            let trimmed = uri.trim();
+            let parsed = MySqlConnectOptions::from_str(trimmed)
+                .map_err(|e| OmniError::Connection(e.to_string()))?;
+            (parsed, trimmed.to_string())
         } else {
             let mut opts = MySqlConnectOptions::new()
-                .host(config.host.as_deref().unwrap_or("127.0.0.1"))
-                .port(config.port.unwrap_or(3306))
-                .username(config.username.as_deref().unwrap_or("root"));
+                .host(host)
+                .port(port)
+                .username(username);
             if let Some(pw) = config.password.as_deref() {
                 opts = opts.password(pw);
             }
-            if let Some(db) = config.database.as_deref().filter(|s| !s.trim().is_empty()) {
-                opts = opts.database(db.trim());
+            if let Some(db) = database {
+                opts = opts.database(db);
             }
-            opts
+            (opts, format!("{host}:{port}"))
         };
+
+        // Direct probe surfaces real TCP/auth/TLS errors immediately instead of sqlx's generic pool timeout.
+        let timeout_dur = Duration::from_secs(8);
+        let probe = tokio::time::timeout(timeout_dur, MySqlConnection::connect_with(&opts))
+            .await
+            .map_err(|_| {
+                OmniError::Connection(format!(
+                    "timed out connecting to MySQL/MariaDB at {target} after 8s — check host, port, firewall, or ensure server is running"
+                ))
+            })?
+            .map_err(|e| OmniError::Connection(e.to_string()))?;
+        let _ = probe.close().await;
 
         let pool = MySqlPoolOptions::new()
             .max_connections(5)
+            .acquire_timeout(timeout_dur)
             .connect_with(opts)
             .await
             .map_err(|e| OmniError::Connection(e.to_string()))?;
@@ -48,7 +83,7 @@ impl MySqlDriver {
         Ok(Self {
             pool,
             engine: config.engine,
-            database: config.database.clone(),
+            database: database.map(str::to_string),
         })
     }
 }

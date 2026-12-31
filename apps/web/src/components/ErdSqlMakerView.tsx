@@ -365,3 +365,4 @@ export function ErdSqlMakerView({ t, schema, onOpenInEditor }: ErdSqlMakerViewPr
     </div>
   );
 }
+

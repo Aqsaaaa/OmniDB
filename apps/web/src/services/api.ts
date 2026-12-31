@@ -44,6 +44,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  testConnection: (payload: CreateConnectionPayload) =>
+    request<{ ok: boolean }>("/api/connections/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   deleteConnection: (id: string) =>
     request<void>(`/api/connections/${encodeURIComponent(id)}`, {
       method: "DELETE",

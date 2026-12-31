@@ -258,3 +258,4 @@ export function MigratorDiffView({ t, onOpenInEditor }: MigratorDiffViewProps) {
     </div>
   );
 }
+

@@ -22,6 +22,7 @@ pub fn router(state: AppState) -> Router {
             "/api/connections",
             get(list_connections).post(create_connection),
         )
+        .route("/api/connections/test", post(test_connection))
         .route("/api/connections/{id}", delete(delete_connection))
         .route("/api/connections/{id}/connect", post(connect_db))
         .route("/api/connections/{id}/disconnect", post(disconnect_db))
@@ -115,6 +116,30 @@ async fn create_connection(
     };
     let saved = state.add_connection(cfg).await.map_err(map_error)?;
     Ok((StatusCode::CREATED, Json(saved)))
+}
+
+async fn test_connection(
+    Json(req): Json<CreateConnectionRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorBody>)> {
+    let cfg = ConnectionConfig {
+        id: "test-probe".to_string(),
+        name: req.name,
+        engine: req.engine,
+        host: req.host,
+        port: req.port,
+        username: req.username,
+        password: req.password,
+        database: req.database,
+        file_path: req.file_path,
+        uri: req.uri,
+    };
+    let driver = omnidb_core::drivers::connect_driver(&cfg)
+        .await
+        .map_err(map_error)?;
+    let ping_res = driver.ping().await;
+    let _ = driver.close().await;
+    ping_res.map_err(map_error)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn delete_connection(

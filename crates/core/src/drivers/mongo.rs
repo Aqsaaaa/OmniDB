@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
@@ -65,9 +65,11 @@ fn build_mongo_uri(config: &ConnectionConfig) -> String {
 impl MongoDriver {
     pub async fn connect(config: &ConnectionConfig) -> Result<Self> {
         let uri = build_mongo_uri(config);
-        let opts = ClientOptions::parse(&uri)
+        let mut opts = ClientOptions::parse(&uri)
             .await
             .map_err(|e| OmniError::Connection(e.to_string()))?;
+        opts.connect_timeout = Some(Duration::from_secs(8));
+        opts.server_selection_timeout = Some(Duration::from_secs(8));
         let client = Client::with_options(opts)
             .map_err(|e| OmniError::Connection(e.to_string()))?;
         let database = config
@@ -76,7 +78,9 @@ impl MongoDriver {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "admin".to_string());
 
-        Ok(Self { client, database })
+        let driver = Self { client, database };
+        driver.ping().await?;
+        Ok(driver)
     }
 }
 

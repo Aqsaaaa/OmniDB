@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::Value;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
-use sqlx::{Column, PgPool, Row, TypeInfo, ValueRef};
+use sqlx::{Column, Connection, PgConnection, PgPool, Row, TypeInfo, ValueRef};
 
 use crate::drivers::{
     ColumnInfo, ConnectionConfig, DatabaseDriver, DatabaseEngine, QueryResult, SchemaInfo,
@@ -21,32 +21,67 @@ pub struct PostgresDriver {
 
 impl PostgresDriver {
     pub async fn connect(config: &ConnectionConfig) -> Result<Self> {
-        let opts = if let Some(uri) = config.uri.as_deref().filter(|s| !s.trim().is_empty()) {
-            PgConnectOptions::from_str(uri.trim())
-                .map_err(|e| OmniError::Connection(e.to_string()))?
+        let host = config
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("127.0.0.1");
+        let port = config.port.unwrap_or(5432);
+        let username = config
+            .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("postgres");
+        let database = config
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (opts, target) = if let Some(uri) = config.uri.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            let trimmed = uri.trim();
+            let parsed = PgConnectOptions::from_str(trimmed)
+                .map_err(|e| OmniError::Connection(e.to_string()))?;
+            (parsed, trimmed.to_string())
         } else {
             let mut opts = PgConnectOptions::new()
-                .host(config.host.as_deref().unwrap_or("127.0.0.1"))
-                .port(config.port.unwrap_or(5432))
-                .username(config.username.as_deref().unwrap_or("postgres"));
+                .host(host)
+                .port(port)
+                .username(username);
             if let Some(pw) = config.password.as_deref() {
                 opts = opts.password(pw);
             }
-            if let Some(db) = config.database.as_deref().filter(|s| !s.trim().is_empty()) {
-                opts = opts.database(db.trim());
+            if let Some(db) = database {
+                opts = opts.database(db);
             }
-            opts
+            (opts, format!("{host}:{port}"))
         };
+
+        // Direct probe surfaces real TCP/auth/TLS errors immediately instead of sqlx's generic pool timeout.
+        let timeout_dur = Duration::from_secs(8);
+        let probe = tokio::time::timeout(timeout_dur, PgConnection::connect_with(&opts))
+            .await
+            .map_err(|_| {
+                OmniError::Connection(format!(
+                    "timed out connecting to PostgreSQL at {target} after 8s — check host, port, firewall, or ensure server is running"
+                ))
+            })?
+            .map_err(|e| OmniError::Connection(e.to_string()))?;
+        let _ = probe.close().await;
 
         let pool = PgPoolOptions::new()
             .max_connections(5)
+            .acquire_timeout(timeout_dur)
             .connect_with(opts)
             .await
             .map_err(|e| OmniError::Connection(e.to_string()))?;
 
         Ok(Self {
             pool,
-            database: config.database.clone(),
+            database: database.map(str::to_string),
         })
     }
 }
@@ -293,6 +328,57 @@ impl DatabaseDriver for PostgresDriver {
     async fn close(&self) -> Result<()> {
         self.pool.close().await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drivers::mysql::MySqlDriver;
+    use std::net::TcpListener;
+
+    fn unused_loopback_port() -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn postgres_and_mysql_fail_fast_without_generic_pool_timeout() {
+        let port = unused_loopback_port();
+
+        let pg_cfg = ConnectionConfig {
+            id: "pg-test".into(),
+            name: "pg".into(),
+            engine: DatabaseEngine::Postgres,
+            host: Some("127.0.0.1".into()),
+            port: Some(port),
+            username: Some("postgres".into()),
+            password: None,
+            database: Some("postgres".into()),
+            file_path: None,
+            uri: None,
+        };
+        let t0 = Instant::now();
+        let pg_err = PostgresDriver::connect(&pg_cfg).await.err().unwrap().to_string();
+        assert!(t0.elapsed() < Duration::from_secs(3), "pg took {:?}", t0.elapsed());
+        assert!(!pg_err.contains("pool timed out"), "unexpected pg err: {pg_err}");
+
+        let my_cfg = ConnectionConfig {
+            id: "my-test".into(),
+            name: "my".into(),
+            engine: DatabaseEngine::MariaDb,
+            host: Some("127.0.0.1".into()),
+            port: Some(port),
+            username: Some("root".into()),
+            password: None,
+            database: None,
+            file_path: None,
+            uri: None,
+        };
+        let t1 = Instant::now();
+        let my_err = MySqlDriver::connect(&my_cfg).await.err().unwrap().to_string();
+        assert!(t1.elapsed() < Duration::from_secs(3), "mysql took {:?}", t1.elapsed());
+        assert!(!my_err.contains("pool timed out"), "unexpected mysql err: {my_err}");
     }
 }
 

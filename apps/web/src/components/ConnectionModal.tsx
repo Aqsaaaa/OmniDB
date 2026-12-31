@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { KeyRound, ShieldCheck, X } from "lucide-react";
 import type { Dictionary } from "../i18n";
+import { api } from "../services/api";
 import type { CreateConnectionPayload, DatabaseEngine } from "../types";
 
 interface ConnectionModalProps {
@@ -22,7 +23,7 @@ export function ConnectionModal({ open, t, onClose, onSave }: ConnectionModalPro
   const [name, setName] = useState("");
   const [host, setHost] = useState("127.0.0.1");
   const [port, setPort] = useState("5432");
-  const [username, setUsername] = useState("omnidb_admin");
+  const [username, setUsername] = useState("postgres");
   const [password, setPassword] = useState("");
   const [database, setDatabase] = useState("");
   const [filePath, setFilePath] = useState(":memory:");
@@ -36,6 +37,14 @@ export function ConnectionModal({ open, t, onClose, onSave }: ConnectionModalPro
   const pickEngine = (next: DatabaseEngine, defaultPort: string) => {
     setEngine(next);
     setPort(defaultPort);
+    setUsername((prev) => {
+      if (prev === "" || prev === "postgres" || prev === "root" || prev === "omnidb_admin") {
+        if (next === "postgres") return "postgres";
+        if (next === "maria_db" || next === "my_sql") return "root";
+        return "";
+      }
+      return prev;
+    });
     setError(null);
     setStatus(null);
   };
@@ -72,7 +81,7 @@ export function ConnectionModal({ open, t, onClose, onSave }: ConnectionModalPro
     setError(null);
     setStatus(null);
     try {
-      await onSave(buildPayload(), true);
+      await api.testConnection(buildPayload());
       setStatus(t.connModal.testOk);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -291,3 +300,4 @@ export function ConnectionModal({ open, t, onClose, onSave }: ConnectionModalPro
     </div>
   );
 }
+
