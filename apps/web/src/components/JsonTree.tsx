@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { QueryResult } from "../types";
-import { MASK_PLACEHOLDER, isPiiKey } from "../utils/pii";
+import { isPiiKey, maskPiiValue } from "../utils/pii";
 
 interface JsonNodeProps {
   label: string;
@@ -24,25 +24,17 @@ function JsonNode({
   if (!isObject || masked) {
     return (
       <div className="flex items-start gap-1.5 py-0.5 font-mono text-xs">
-        <span className="font-semibold text-amber-700 dark:text-amber-300">
-          {label}:
-        </span>
+        <span className="font-semibold text-omni-primary">{label}:</span>
         {masked ? (
-          <span className="select-none rounded bg-amber-100 px-1.5 text-amber-700 blur-[2px] dark:bg-amber-500/20 dark:text-amber-300">
-            {MASK_PLACEHOLDER}
+          <span className="rounded-sm bg-omni-warning-container px-1.5 text-omni-on-warning-container">
+            {maskPiiValue(value, label)}
           </span>
         ) : value === null || value === undefined ? (
-          <span className="rounded bg-zinc-100 px-1.5 text-[10px] italic text-zinc-400 dark:bg-zinc-800 dark:text-zinc-500">
-            null
-          </span>
+          <span className="italic text-omni-on-surface-variant">null</span>
         ) : typeof value === "string" ? (
-          <span className="text-emerald-700 dark:text-emerald-300">
-            "{value}"
-          </span>
-        ) : typeof value === "number" ? (
-          <span className="text-sky-700 dark:text-sky-300">{value}</span>
+          <span className="text-omni-success">"{value}"</span>
         ) : (
-          <span className="text-indigo-700 dark:text-indigo-300">
+          <span className="tabular-nums text-omni-on-surface">
             {String(value)}
           </span>
         )}
@@ -59,24 +51,22 @@ function JsonNode({
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="flex items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-amber-50 dark:hover:bg-zinc-800"
+        className="flex items-center gap-1 rounded-sm px-1 py-0.5 text-left hover:bg-omni-surface-low"
       >
         {open ? (
-          <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+          <ChevronDown className="h-3.5 w-3.5 text-omni-on-surface-variant" />
         ) : (
-          <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+          <ChevronRight className="h-3.5 w-3.5 text-omni-on-surface-variant" />
         )}
-        <span className="font-semibold text-amber-700 dark:text-amber-300">
-          {label}
-        </span>
-        <span className="rounded bg-zinc-100 px-1 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+        <span className="font-semibold text-omni-primary">{label}</span>
+        <span className="text-omni-on-surface-variant">
           {Array.isArray(value)
             ? `[${entries.length}]`
             : `{${entries.length}}`}
         </span>
       </button>
       {open && (
-        <div className="ml-4 border-l border-zinc-200 pl-3 dark:border-zinc-800">
+        <div className="ml-4 border-l border-omni-outline-variant pl-3">
           {entries.map(([k, v]) => (
             <JsonNode key={k} label={k} value={v} piiBlur={piiBlur} />
           ))}
@@ -102,29 +92,23 @@ export function JsonTree({ result, piiBlur }: JsonTreeProps) {
 
   if (docs.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-xs text-zinc-400">
-        No documents returned.
+      <div className="rounded-lg border border-omni-outline-variant bg-omni-surface-lowest p-6 text-center text-xs text-omni-on-surface-variant">
+        0 JSON docs
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-auto bg-white p-4 dark:bg-zinc-950">
-      <div className="space-y-2">
-        {docs.map((doc, idx) => (
-          <div
-            key={idx}
-            className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60"
-          >
-            <JsonNode
-              label={`doc[${idx}]`}
-              value={doc}
-              piiBlur={piiBlur}
-              defaultOpen={idx === 0}
-            />
-          </div>
-        ))}
-      </div>
+    <div className="space-y-2 rounded-lg border border-omni-outline-variant bg-omni-surface-lowest p-4">
+      {docs.map((doc, idx) => (
+        <JsonNode
+          key={idx}
+          label={`doc[${idx}]`}
+          value={doc}
+          piiBlur={piiBlur}
+          defaultOpen={idx === 0}
+        />
+      ))}
     </div>
   );
 }

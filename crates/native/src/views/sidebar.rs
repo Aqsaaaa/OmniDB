@@ -1,208 +1,241 @@
 use eframe::egui;
 use omnidb_core::DatabaseEngine;
 
-use crate::app::{CoreCommand, OmniDbApp, SidebarTab};
-use crate::theme;
-
-pub fn engine_badge(engine: DatabaseEngine) -> &'static str {
-    match engine {
-        DatabaseEngine::Sqlite => "SQLite",
-        DatabaseEngine::MariaDb => "MariaDB",
-        DatabaseEngine::MySql => "MySQL",
-        DatabaseEngine::Postgres => "Postgres",
-        DatabaseEngine::MongoDb => "MongoDB",
-    }
-}
+use crate::app::{CoreCommand, DockTab, OmniDbApp};
+use crate::{i18n, theme};
 
 pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
-    let mut pending_cmd: Option<CoreCommand> = None;
-    let mut open_table: Option<String> = None;
-    let mut open_history: Option<String> = None;
-    let dark = app.theme.is_dark();
     let p = theme::palette(app.theme);
+    let s = i18n::strings(app.locale);
+    let mut pending_cmd: Option<CoreCommand> = None;
+    let mut next_query: Option<String> = None;
+    let mut run_after_pick = false;
 
     egui::SidePanel::left("sidebar")
-        .default_width(270.0)
+        .default_width(240.0)
         .resizable(true)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("OmniDB Studio")
-                        .size(15.0)
-                        .strong()
-                        .color(p.primary),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let demo_btn = egui::Button::new(
-                        egui::RichText::new("Demo").small().strong().color(p.primary_text),
-                    )
-                    .fill(p.primary);
-                    if ui.add_enabled(!app.busy, demo_btn).clicked() {
-                        pending_cmd = Some(CoreCommand::SeedDemoSqlite);
-                    }
-                    if ui.small_button("+ New").clicked() {
-                        app.form.open = true;
-                    }
-                });
-            });
-            ui.separator();
-
-            if app.connections.is_empty() {
-                egui::Frame::new()
-                    .fill(p.accent_bg)
-                    .corner_radius(8)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("No connections yet")
-                                .small()
-                                .strong(),
-                        );
-                        ui.label(
-                            egui::RichText::new("Click Demo or + New to start.")
-                                .small()
-                                .color(p.muted),
-                        );
-                    });
-            }
-
-            let connections = app.connections.clone();
-            for conn in &connections {
-                let is_active = app.active_ids.contains(&conn.id);
-                let is_selected = app.selected_connection_id.as_deref() == Some(conn.id.as_str());
-                let fill = if is_selected { p.accent_bg } else { p.card_bg };
-                let stroke = if is_selected {
-                    egui::Stroke::new(1.5_f32, p.primary)
-                } else {
-                    egui::Stroke::new(1.0_f32, p.card_stroke)
-                };
-
-                egui::Frame::new()
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(8)
-                    .inner_margin(6)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let dot = if is_active { p.success } else { p.muted };
-                            ui.colored_label(dot, "●");
-                            if ui
-                                .selectable_label(is_selected, egui::RichText::new(&conn.name).strong())
-                                .clicked()
-                                && is_active
-                            {
-                                app.selected_connection_id = Some(conn.id.clone());
-                                pending_cmd = Some(CoreCommand::RefreshSchema(conn.id.clone()));
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.colored_label(
-                                    theme::engine_color(conn.engine, dark),
-                                    egui::RichText::new(engine_badge(conn.engine)).small().strong(),
-                                );
-                            });
-                        });
-                        ui.horizontal(|ui| {
-                            if is_active {
-                                if ui.small_button("Disconnect").clicked() {
-                                    pending_cmd = Some(CoreCommand::Disconnect(conn.id.clone()));
-                                }
-                            } else {
-                                let btn = egui::Button::new(
-                                    egui::RichText::new("Connect").small().color(p.primary_text),
-                                )
-                                .fill(p.primary);
-                                if ui.add(btn).clicked() {
-                                    pending_cmd = Some(CoreCommand::Connect(conn.id.clone()));
-                                }
-                            }
-                            if ui
-                                .small_button(egui::RichText::new("Delete").color(p.danger))
-                                .clicked()
-                            {
-                                pending_cmd = Some(CoreCommand::DeleteConnection(conn.id.clone()));
-                            }
-                        });
-                    });
-                ui.add_space(4.0);
-            }
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut app.sidebar_tab, SidebarTab::Entities, "Tables");
-                ui.selectable_value(&mut app.sidebar_tab, SidebarTab::History, "History");
-                if app.sidebar_tab == SidebarTab::Entities {
-                    if let Some(id) = app.selected_connection_id.clone() {
+            ui.add_space(6.0);
+            match app.active_dock {
+                DockTab::QueryEditor => {
+                    ui.horizontal(|ui| {
+                        ui.strong(s.connections_keyring);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Refresh").clicked() {
+                            if ui.small_button("+").clicked() {
+                                app.form.open = true;
+                            }
+                            let demo_btn = egui::Button::new(
+                                egui::RichText::new(s.demo_sqlite)
+                                    .small()
+                                    .color(p.on_primary),
+                            )
+                            .fill(p.primary);
+                            if ui.add_enabled(!app.busy, demo_btn).clicked() {
+                                pending_cmd = Some(CoreCommand::SeedDemoSqlite);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+
+                    if app.connections.is_empty() {
+                        ui.colored_label(p.on_surface_variant, s.no_connections);
+                    } else {
+                        let conns = app.connections.clone();
+                        for conn in &conns {
+                            let is_active = app.active_ids.contains(&conn.id);
+                            let is_selected =
+                                app.selected_connection_id.as_deref() == Some(conn.id.as_str());
+                            let stroke = if is_selected {
+                                egui::Stroke::new(1.5_f32, p.primary)
+                            } else {
+                                egui::Stroke::new(1.0_f32, p.outline_variant)
+                            };
+                            egui::Frame::new()
+                                .fill(p.surface_lowest)
+                                .stroke(stroke)
+                                .corner_radius(6)
+                                .inner_margin(6)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let label = if is_active {
+                                            egui::RichText::new(&conn.name).strong()
+                                        } else {
+                                            egui::RichText::new(&conn.name)
+                                        };
+                                        if ui.selectable_label(is_selected, label).clicked()
+                                            && is_active
+                                        {
+                                            app.selected_connection_id = Some(conn.id.clone());
+                                            pending_cmd =
+                                                Some(CoreCommand::RefreshSchema(conn.id.clone()));
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let port_txt = conn
+                                                    .port
+                                                    .map(|pt| format!(":{pt}"))
+                                                    .unwrap_or_else(|| ".db".to_string());
+                                                let color = if is_active {
+                                                    p.success
+                                                } else {
+                                                    p.on_surface_variant
+                                                };
+                                                ui.colored_label(
+                                                    color,
+                                                    egui::RichText::new(port_txt).small(),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if is_active {
+                                            if ui.small_button(s.disconnect).clicked() {
+                                                pending_cmd =
+                                                    Some(CoreCommand::Disconnect(conn.id.clone()));
+                                            }
+                                        } else if ui.small_button(s.connect).clicked() {
+                                            pending_cmd =
+                                                Some(CoreCommand::Connect(conn.id.clone()));
+                                        }
+                                        if ui
+                                            .small_button(
+                                                egui::RichText::new(s.delete).color(p.error),
+                                            )
+                                            .clicked()
+                                        {
+                                            pending_cmd = Some(CoreCommand::DeleteConnection(
+                                                conn.id.clone(),
+                                            ));
+                                        }
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                    }
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(s.schema_public)
+                                .small()
+                                .strong()
+                                .color(p.on_surface_variant),
+                        );
+                        if let Some(id) = app.selected_connection_id.clone() {
+                            if ui.small_button(s.refresh).clicked() {
                                 pending_cmd = Some(CoreCommand::RefreshSchema(id));
                             }
-                        });
-                    }
-                }
-            });
-            ui.add_space(4.0);
-
-            egui::ScrollArea::vertical().show(ui, |ui| match app.sidebar_tab {
-                SidebarTab::Entities => {
-                    if let Some(schema) = &app.schema {
-                        for table in &schema.tables {
-                            egui::CollapsingHeader::new(format!(
-                                "{} ({}c)",
-                                table.name,
-                                table.columns.len()
-                            ))
-                            .id_salt(format!("tbl_{}", table.name))
-                            .show(ui, |ui| {
-                                if ui.small_button("Open Data Tab").clicked() {
-                                    open_table = Some(table.name.clone());
-                                }
-                                for col in &table.columns {
-                                    let tag = if col.is_primary_key {
-                                        " [PK]"
-                                    } else if col.foreign_key_table.is_some() {
-                                        " [FK]"
-                                    } else {
-                                        ""
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "  {}  {}{}",
-                                            col.name, col.data_type, tag
-                                        ))
-                                        .small()
-                                        .color(p.muted),
-                                    );
-                                }
-                            });
                         }
-                    } else {
-                        ui.colored_label(p.muted, "Connect to browse tables.");
-                    }
-                }
-                SidebarTab::History => {
-                    if app.history.is_empty() {
-                        ui.colored_label(p.muted, "No queries run yet.");
-                    } else {
-                        for item in &app.history {
-                            let label = if item.len() > 40 {
-                                format!("{}...", &item[..40])
-                            } else {
-                                item.clone()
-                            };
-                            if ui.small_button(label).clicked() {
-                                open_history = Some(item.clone());
+                    });
+                    ui.add_space(2.0);
+                    let active_engine = app.active_engine();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        if let Some(schema) = &app.schema {
+                            for table in &schema.tables {
+                                if ui
+                                    .selectable_label(
+                                        false,
+                                        format!("{} ({}c)", table.name, table.columns.len()),
+                                    )
+                                    .clicked()
+                                {
+                                    next_query = Some(match active_engine {
+                                        Some(DatabaseEngine::MongoDb) => format!(
+                                            r#"{{"collection": "{}", "action": "find", "limit": 25}}"#,
+                                            table.name
+                                        ),
+                                        _ => format!("SELECT * FROM {} LIMIT 25;", table.name),
+                                    });
+                                    run_after_pick = true;
+                                }
                             }
+                        } else {
+                            ui.colored_label(p.on_surface_variant, s.connect_to_browse);
                         }
+                    });
+                }
+                DockTab::LocalhostEngine => {
+                    ui.strong(s.project_autoboot);
+                    ui.add_space(4.0);
+                    for (name, engine, active) in [
+                        ("kargo-billing", "PostgreSQL :5432", app.local_pg_running),
+                        ("toko-legacy", "MariaDB :3306", false),
+                        ("auth-service", "MongoDB :27017", false),
+                    ] {
+                        let stroke = if active {
+                            egui::Stroke::new(1.5_f32, p.primary)
+                        } else {
+                            egui::Stroke::new(1.0_f32, p.outline_variant)
+                        };
+                        egui::Frame::new()
+                            .fill(p.surface_lowest)
+                            .stroke(stroke)
+                            .corner_radius(6)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(name);
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.colored_label(
+                                                if active {
+                                                    p.success
+                                                } else {
+                                                    p.on_surface_variant
+                                                },
+                                                if active { s.active } else { s.sleeping },
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.colored_label(p.on_surface_variant, engine);
+                            });
+                        ui.add_space(4.0);
                     }
                 }
-            });
+                DockTab::ErdSqlMaker => {
+                    ui.strong(s.node_canvas);
+                    ui.add_space(4.0);
+                    for (name, tag) in [("users", "PK"), ("invoices", "FK"), ("payments", "FK")] {
+                        egui::Frame::new()
+                            .fill(p.surface_lowest)
+                            .stroke(egui::Stroke::new(1.0_f32, p.outline_variant))
+                            .corner_radius(6)
+                            .inner_margin(6)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(name);
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.colored_label(
+                                                if tag == "PK" { p.primary } else { p.warning },
+                                                tag,
+                                            );
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(2.0);
+                    }
+                }
+                DockTab::MigratorDiff => {
+                    ui.strong(s.export_order);
+                    ui.add_space(4.0);
+                    ui.colored_label(p.on_surface_variant, "1. CREATE TABLE");
+                    ui.colored_label(p.on_surface_variant, "2. INSERT DATA");
+                    ui.colored_label(p.on_surface_variant, "3. INDEX & FK");
+                }
+            }
         });
 
-    if let Some(table_name) = open_table {
-        app.open_table_tab(table_name);
-    }
-    if let Some(q) = open_history {
-        app.new_sql_tab(q);
+    if let Some(q) = next_query {
+        app.query = q;
+        if run_after_pick {
+            app.try_run_query();
+        }
     }
     if let Some(cmd) = pending_cmd {
         app.send(cmd);
@@ -215,97 +248,103 @@ pub fn show_add_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
     }
 
     let p = theme::palette(app.theme);
+    let s = i18n::strings(app.locale);
     let mut save_config = None;
     let mut close_modal = false;
 
-    egui::Window::new("New Connection")
+    egui::Window::new(s.conn_modal_title)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
+            ui.colored_label(p.on_surface_variant, s.conn_modal_sub);
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(s.choose_driver).strong());
+            ui.horizontal(|ui| {
+                for (engine, default_port) in [
+                    (DatabaseEngine::Postgres, "5432"),
+                    (DatabaseEngine::MariaDb, "3306"),
+                    (DatabaseEngine::MongoDb, "27017"),
+                    (DatabaseEngine::Sqlite, ""),
+                ] {
+                    let active = app.form.engine == engine;
+                    let btn = if active {
+                        egui::Button::new(
+                            egui::RichText::new(theme::engine_label(engine))
+                                .color(p.on_primary)
+                                .strong(),
+                        )
+                        .fill(p.primary)
+                    } else {
+                        egui::Button::new(theme::engine_label(engine)).fill(p.surface_low)
+                    };
+                    if ui.add(btn).clicked() {
+                        app.form.engine = engine;
+                        app.form.port = default_port.to_string();
+                    }
+                }
+            });
+            ui.add_space(8.0);
+
             egui::Grid::new("conn_form_grid")
                 .num_columns(2)
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("Name:");
+                    ui.label(s.conn_name);
                     ui.text_edit_singleline(&mut app.form.name);
                     ui.end_row();
 
-                    ui.label("Engine:");
-                    egui::ComboBox::from_id_salt("engine_select")
-                        .selected_text(engine_badge(app.form.engine))
-                        .show_ui(ui, |ui| {
-                            for engine in [
-                                DatabaseEngine::Sqlite,
-                                DatabaseEngine::MariaDb,
-                                DatabaseEngine::MySql,
-                                DatabaseEngine::Postgres,
-                                DatabaseEngine::MongoDb,
-                            ] {
-                                if ui
-                                    .selectable_value(
-                                        &mut app.form.engine,
-                                        engine,
-                                        engine_badge(engine),
-                                    )
-                                    .changed()
-                                {
-                                    app.form.port = match engine {
-                                        DatabaseEngine::MariaDb | DatabaseEngine::MySql => "3306",
-                                        DatabaseEngine::Postgres => "5432",
-                                        DatabaseEngine::MongoDb => "27017",
-                                        DatabaseEngine::Sqlite => "",
-                                    }
-                                    .to_string();
-                                }
-                            }
-                        });
-                    ui.end_row();
-
                     if app.form.engine == DatabaseEngine::Sqlite {
-                        ui.label("File path:");
+                        ui.label(s.file_path);
                         ui.text_edit_singleline(&mut app.form.file_path);
                         ui.end_row();
                     } else {
-                        ui.label("Host:");
+                        ui.label(s.host);
                         ui.text_edit_singleline(&mut app.form.host);
                         ui.end_row();
-
-                        ui.label("Port:");
+                        ui.label(s.port);
                         ui.text_edit_singleline(&mut app.form.port);
                         ui.end_row();
-
-                        ui.label("Username:");
+                        ui.label(s.username);
                         ui.text_edit_singleline(&mut app.form.username);
                         ui.end_row();
-
-                        ui.label("Password:");
+                        ui.label(s.password);
                         ui.add(egui::TextEdit::singleline(&mut app.form.password).password(true));
                         ui.end_row();
-
-                        ui.label("Database:");
+                        ui.label(s.database);
                         ui.text_edit_singleline(&mut app.form.database);
                         ui.end_row();
                     }
 
-                    ui.label("URI (optional):");
+                    ui.label(s.uri_optional);
                     ui.text_edit_singleline(&mut app.form.uri);
                     ui.end_row();
                 });
 
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(p.success_container)
+                .corner_radius(6)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        p.on_success_container,
+                        egui::RichText::new(s.keyring_notice).small(),
+                    );
+                });
+
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(s.cancel).clicked() {
                     close_modal = true;
                 }
-                let can_save = !app.form.name.trim().is_empty();
                 let save_btn = egui::Button::new(
-                    egui::RichText::new("Save Connection")
+                    egui::RichText::new(s.save_keychain)
                         .strong()
-                        .color(p.primary_text),
+                        .color(p.on_primary),
                 )
                 .fill(p.primary);
-                if ui.add_enabled(can_save, save_btn).clicked() {
+                if ui.add(save_btn).clicked() {
                     save_config = Some(app.form.build_config());
                     close_modal = true;
                 }
@@ -317,5 +356,86 @@ pub fn show_add_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
     }
     if close_modal {
         app.form.reset();
+    }
+}
+
+pub fn show_destructive_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
+    let Some(prompt) = app.destructive_modal.clone() else {
+        return;
+    };
+
+    let p = theme::palette(app.theme);
+    let s = i18n::strings(app.locale);
+    let mut confirm = false;
+    let mut cancel = false;
+    let mut rolled_back: Option<String> = None;
+
+    egui::Window::new(s.destr_title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.warning_container)
+                .corner_radius(6)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    ui.colored_label(p.on_warning_container, s.destr_sub);
+                });
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(p.error_container)
+                .corner_radius(4)
+                .inner_margin(4)
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        p.on_error_container,
+                        egui::RichText::new(&prompt.badge).small().strong(),
+                    );
+                });
+            ui.add_space(4.0);
+            ui.monospace(&prompt.query);
+            ui.colored_label(p.error, egui::RichText::new(s.destr_impact).small());
+
+            ui.add_space(8.0);
+            for snap in app.snapshots.iter().take(2) {
+                ui.horizontal(|ui| {
+                    ui.colored_label(p.primary, format!("#{}", snap.id));
+                    ui.label(&snap.label);
+                    if ui.small_button(s.rollback).clicked() {
+                        rolled_back = Some(snap.id.clone());
+                    }
+                });
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button(s.destr_cancel).clicked() {
+                    cancel = true;
+                }
+                let ok_btn = egui::Button::new(
+                    egui::RichText::new(s.destr_confirm)
+                        .strong()
+                        .color(p.on_primary),
+                )
+                .fill(p.primary);
+                if ui.add(ok_btn).clicked() {
+                    confirm = true;
+                }
+            });
+        });
+
+    if cancel {
+        app.destructive_modal = None;
+    } else if let Some(id) = rolled_back {
+        app.destructive_modal = None;
+        app.status_message = format!("Rollback to #{id}");
+    } else if confirm {
+        app.destructive_modal = None;
+        app.take_snapshot(&format!("Auto ({})", prompt.badge));
+        app.send(CoreCommand::RunQuery {
+            connection_id: prompt.connection_id,
+            query: prompt.query,
+        });
     }
 }

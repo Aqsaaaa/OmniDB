@@ -1,4 +1,5 @@
 mod app;
+mod i18n;
 mod theme;
 mod views;
 
@@ -12,16 +13,16 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1320.0, 820.0])
-            .with_min_inner_size([880.0, 560.0])
-            .with_title("OmniDB v2.0 — Native Studio"),
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([920.0, 600.0])
+            .with_title("omnidb-native v2.0"),
         ..Default::default()
     };
 
     let state_for_app = state.clone();
     let handle = runtime.handle().clone();
     eframe::run_native(
-        "OmniDB v2.0",
+        "omnidb-native v2.0",
         options,
         Box::new(move |cc| Ok(Box::new(OmniDbApp::new(cc, state_for_app, handle)))),
     )?;

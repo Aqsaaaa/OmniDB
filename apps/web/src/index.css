@@ -1,14 +1,86 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --color-omni-primary: var(--omni-primary);
+  --color-omni-primary-hover: var(--omni-primary-hover);
+  --color-omni-on-primary: var(--omni-on-primary);
+  --color-omni-surface: var(--omni-surface);
+  --color-omni-surface-lowest: var(--omni-surface-lowest);
+  --color-omni-surface-low: var(--omni-surface-low);
+  --color-omni-surface-container: var(--omni-surface-container);
+  --color-omni-surface-high: var(--omni-surface-high);
+  --color-omni-surface-variant: var(--omni-surface-variant);
+  --color-omni-on-surface: var(--omni-on-surface);
+  --color-omni-on-surface-variant: var(--omni-on-surface-variant);
+  --color-omni-outline-variant: var(--omni-outline-variant);
+  --color-omni-success: var(--omni-success);
+  --color-omni-success-container: var(--omni-success-container);
+  --color-omni-on-success-container: var(--omni-on-success-container);
+  --color-omni-warning: var(--omni-warning);
+  --color-omni-warning-container: var(--omni-warning-container);
+  --color-omni-on-warning-container: var(--omni-on-warning-container);
+  --color-omni-error: var(--omni-error);
+  --color-omni-error-container: var(--omni-error-container);
+  --color-omni-on-error-container: var(--omni-on-error-container);
+
+  --font-headline: "Space Grotesk", "Inter", system-ui, -apple-system, sans-serif;
+  --font-body: "Geist", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Space Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  --omni-primary: #0037b0;
+  --omni-primary-hover: #1d4ed8;
+  --omni-on-primary: #ffffff;
+  --omni-surface: #f7f9fb;
+  --omni-surface-lowest: #ffffff;
+  --omni-surface-low: #f2f4f6;
+  --omni-surface-container: #eceef0;
+  --omni-surface-high: #e6e8ea;
+  --omni-surface-variant: #e0e1f4;
+  --omni-on-surface: #191c1e;
+  --omni-on-surface-variant: #434655;
+  --omni-outline-variant: #c4c5d7;
+  --omni-success: #15803d;
+  --omni-success-container: #dcfce7;
+  --omni-on-success-container: #14532d;
+  --omni-warning: #b45309;
+  --omni-warning-container: #fef3c7;
+  --omni-on-warning-container: #78350f;
+  --omni-error: #ba1a1a;
+  --omni-error-container: #ffdad6;
+  --omni-on-error-container: #93000a;
+}
+
+.dark {
+  --omni-primary: #2563eb;
+  --omni-primary-hover: #3b82f6;
+  --omni-on-primary: #ffffff;
+  --omni-surface: #0f141c;
+  --omni-surface-lowest: #151b26;
+  --omni-surface-low: #1b2230;
+  --omni-surface-container: #222b3c;
+  --omni-surface-high: #2a3448;
+  --omni-surface-variant: #253052;
+  --omni-on-surface: #e8edf5;
+  --omni-on-surface-variant: #9aa7bd;
+  --omni-outline-variant: #313d54;
+  --omni-success: #22c55e;
+  --omni-success-container: #143624;
+  --omni-on-success-container: #86efac;
+  --omni-warning: #f59e0b;
+  --omni-warning-container: #3d2c10;
+  --omni-on-warning-container: #fcd34d;
+  --omni-error: #f87171;
+  --omni-error-container: #451c1c;
+  --omni-on-error-container: #fca5a5;
+}
+
 @layer base {
   * {
     scrollbar-width: thin;
-    scrollbar-color: #d4d4d8 transparent;
-  }
-
-  .dark * {
-    scrollbar-color: #3f3f46 transparent;
+    scrollbar-color: var(--omni-outline-variant) transparent;
   }
 }
 
@@ -22,18 +94,6 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: #d4d4d8;
+  background-color: var(--omni-outline-variant);
   border-radius: 9999px;
-}
-
-.dark ::-webkit-scrollbar-thumb {
-  background-color: #3f3f46;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background-color: #a1a1aa;
-}
-
-.dark ::-webkit-scrollbar-thumb:hover {
-  background-color: #52525b;
 }

@@ -1,64 +1,118 @@
 use eframe::egui;
 
-use crate::app::{CoreCommand, OmniDbApp};
-use crate::theme;
+use crate::app::OmniDbApp;
+use crate::{i18n, theme};
 
 pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
     let p = theme::palette(app.theme);
-    let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
-    let mut should_run = false;
-
-    egui::ScrollArea::vertical()
-        .id_salt("query_editor_scroll")
-        .max_height(175.0)
-        .show(ui, |ui| {
-            let tab = app.current_tab_mut();
-            ui.add_sized(
-                [ui.available_width(), 145.0],
-                egui::TextEdit::multiline(&mut tab.query)
-                    .code_editor()
-                    .hint_text("Write SQL or MongoDB JSON command..."),
-            );
-        });
-
-    let can_run =
-        app.selected_connection_id.is_some() && !app.current_tab().query.trim().is_empty();
-
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.colored_label(p.muted, "Snippets:");
-        if ui.small_button("SELECT").clicked() {
-            app.current_tab_mut().query = "SELECT * FROM users LIMIT 100;".to_string();
-        }
-        if ui.small_button("Tables").clicked() {
-            app.current_tab_mut().query =
-                "SELECT name, type FROM sqlite_master WHERE type = 'table';".to_string();
-        }
-        if ui.small_button("Clear").clicked() {
-            app.current_tab_mut().query.clear();
-        }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let run_btn = egui::Button::new(
-                egui::RichText::new("Run (Ctrl+Enter)")
-                    .strong()
-                    .color(p.primary_text),
-            )
-            .fill(p.primary);
-            if ui.add_enabled(can_run, run_btn).clicked() || (ctrl_enter && can_run) {
-                should_run = true;
-            }
-        });
+    let s = i18n::strings(app.locale);
+    let f5_or_cmd_enter = ui.input(|i| {
+        i.key_pressed(egui::Key::F5) || (i.modifiers.command && i.key_pressed(egui::Key::Enter))
     });
+    let can_run = app.selected_connection_id.is_some() && !app.query.trim().is_empty();
+    let mut should_run = false;
+    let mut rollback_id: Option<String> = None;
+
+    // Native Toolbar
+    egui::Frame::new()
+        .fill(p.surface_lowest)
+        .stroke(egui::Stroke::new(1.0_f32, p.outline_variant))
+        .corner_radius(6)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let run_btn = egui::Button::new(
+                    egui::RichText::new(s.run_f5)
+                        .strong()
+                        .color(p.on_primary),
+                )
+                .fill(p.primary);
+                if ui.add_enabled(can_run, run_btn).clicked() || (f5_or_cmd_enter && can_run) {
+                    should_run = true;
+                }
+                if ui.button(s.take_snapshot).clicked() {
+                    app.take_snapshot("Manual snapshot");
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let pii_label = if app.pii_blur { s.pii_on } else { s.pii_off };
+                    let pii_btn = if app.pii_blur {
+                        egui::Button::new(
+                            egui::RichText::new(pii_label)
+                                .small()
+                                .color(p.on_warning_container),
+                        )
+                        .fill(p.warning_container)
+                    } else {
+                        egui::Button::new(egui::RichText::new(pii_label).small())
+                    };
+                    if ui.add(pii_btn).clicked() {
+                        app.pii_blur = !app.pii_blur;
+                    }
+                    egui::Frame::new()
+                        .fill(p.surface_variant)
+                        .corner_radius(4)
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("DuckDB Join")
+                                    .small()
+                                    .strong()
+                                    .color(p.on_surface_variant),
+                            );
+                        });
+                });
+            });
+        });
+
+    // Time-Travel Snapshot Banner
+    if let Some(latest) = app.snapshots.first() {
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(p.warning_container)
+            .stroke(egui::Stroke::new(1.0_f32, p.outline_variant))
+            .corner_radius(6)
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        p.on_warning_container,
+                        format!("Auto-Snapshot #{} — {}", latest.id, latest.label),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button(s.instant_rollback).clicked() {
+                            rollback_id = Some(latest.id.clone());
+                        }
+                    });
+                });
+            });
+    }
+
+    if let Some(id) = rollback_id {
+        app.status_message = format!("Rollback to #{id}");
+    }
+
+    ui.add_space(6.0);
+    egui::Frame::new()
+        .fill(p.surface_lowest)
+        .stroke(egui::Stroke::new(1.0_f32, p.outline_variant))
+        .corner_radius(6)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("query_editor_scroll")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    ui.add_sized(
+                        [ui.available_width(), 130.0],
+                        egui::TextEdit::multiline(&mut app.query)
+                            .code_editor()
+                            .hint_text("SELECT * FROM users LIMIT 25;"),
+                    );
+                });
+        });
 
     if should_run {
-        if let Some(conn_id) = app.selected_connection_id.clone() {
-            let tab = app.current_tab().clone();
-            app.send(CoreCommand::RunQuery {
-                tab_id: tab.id,
-                connection_id: conn_id,
-                query: tab.query,
-            });
-        }
+        app.try_run_query();
     }
 }

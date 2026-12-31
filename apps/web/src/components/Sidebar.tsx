@@ -1,464 +1,452 @@
-import { useMemo, useState } from "react";
 import {
-  Bookmark,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Columns3,
+  ArrowLeftRight,
   Database,
   FileCode2,
-  Hexagon,
-  History,
+  FolderOpen,
+  GitFork,
   KeyRound,
-  Link2,
-  LogOut,
-  Moon,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  ShieldOff,
-  Sun,
-  Table2,
+  Plus,
+  Server,
+  Terminal,
   Trash2,
-  X,
 } from "lucide-react";
-import type {
-  ConnectionColor,
-  ConnectionConfig,
-  QueryHistoryItem,
-  SavedQuery,
-  SchemaInfo,
-} from "../types";
-import { CONN_COLOR_STYLES, ENGINE_META } from "./ConnectionLauncher";
+import type { Dictionary } from "../i18n";
+import type { ActiveSection, ConnectionConfig, SchemaInfo } from "../types";
 
-type RailPanel = "entities" | "saved" | "history";
+export interface BootProject {
+  id: string;
+  name: string;
+  envPath: string;
+  engineLabel: string;
+  active: boolean;
+}
 
 interface SidebarProps {
-  connection: ConnectionConfig;
-  color: ConnectionColor;
+  t: Dictionary;
+  activeSection: ActiveSection;
+  onSelectSection: (section: ActiveSection) => void;
+  connections: ConnectionConfig[];
+  activeIds: Set<string>;
+  selectedId: string | null;
   schema: SchemaInfo | null;
-  savedQueries: SavedQuery[];
-  history: QueryHistoryItem[];
-  theme: "light" | "dark";
-  piiBlur: boolean;
-  onToggleTheme: () => void;
-  onTogglePiiBlur: () => void;
-  onOpenConnections: () => void;
-  onRefreshSchema: () => void;
-  onOpenTable: (tableName: string, subView: "data" | "structure") => void;
-  onOpenSavedQuery: (item: SavedQuery) => void;
-  onDeleteSavedQuery: (id: string) => void;
-  onOpenHistoryQuery: (query: string) => void;
-  onClearHistory: () => void;
+  onSelectConnection: (id: string) => void;
+  onConnect: (id: string) => void;
+  onDisconnect: (id: string) => void;
+  onDelete: (id: string) => void;
+  onOpenConnModal: () => void;
+  onPickTable: (tableName: string) => void;
+  projects: BootProject[];
+  onActivateProject: (id: string) => void;
+  migratorTab: "export" | "diff";
+  onSelectMigratorTab: (tab: "export" | "diff") => void;
+}
+
+function engineMetaLabel(conn: ConnectionConfig): string {
+  const port = conn.port ? `:${conn.port}` : ".db";
+  switch (conn.engine) {
+    case "postgres":
+      return `PostgreSQL • ${port}`;
+    case "maria_db":
+      return `MariaDB • ${port}`;
+    case "my_sql":
+      return `MySQL • ${port}`;
+    case "mongo_db":
+      return `MongoDB • ${port}`;
+    case "sqlite":
+      return `SQLite • ${conn.file_path ?? ".db"}`;
+  }
 }
 
 export function Sidebar({
-  connection,
-  color,
+  t,
+  activeSection,
+  onSelectSection,
+  connections,
+  activeIds,
+  selectedId,
   schema,
-  savedQueries,
-  history,
-  theme,
-  piiBlur,
-  onToggleTheme,
-  onTogglePiiBlur,
-  onOpenConnections,
-  onRefreshSchema,
-  onOpenTable,
-  onOpenSavedQuery,
-  onDeleteSavedQuery,
-  onOpenHistoryQuery,
-  onClearHistory,
+  onSelectConnection,
+  onConnect,
+  onDisconnect,
+  onDelete,
+  onOpenConnModal,
+  onPickTable,
+  projects,
+  onActivateProject,
+  migratorTab,
+  onSelectMigratorTab,
 }: SidebarProps) {
-  const [panel, setPanel] = useState<RailPanel>("entities");
-  const [collapsed, setCollapsed] = useState(false);
-  const [search, setSearch] = useState("");
-  const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
+  const selectedConn = connections.find((c) => c.id === selectedId);
+  const fks =
+    schema?.tables.flatMap((tbl) =>
+      tbl.columns
+        .filter((c) => c.foreign_key_table)
+        .map((c) => `${tbl.name}.${c.name} → ${c.foreign_key_table}.${c.foreign_key_column ?? "id"}`)
+    ) ?? [];
 
-  const meta = ENGINE_META[connection.engine];
-  const colorStyle = CONN_COLOR_STYLES[color];
-  const needle = search.trim().toLowerCase();
-
-  const tables = useMemo(
-    () =>
-      (schema?.tables ?? []).filter(
-        (t) =>
-          !needle ||
-          t.name.toLowerCase().includes(needle) ||
-          t.columns.some((c) => c.name.toLowerCase().includes(needle))
-      ),
-    [schema, needle]
-  );
-
-  const filteredSaved = useMemo(
-    () =>
-      savedQueries.filter(
-        (q) =>
-          !needle ||
-          q.name.toLowerCase().includes(needle) ||
-          q.query.toLowerCase().includes(needle)
-      ),
-    [savedQueries, needle]
-  );
-
-  const filteredHistory = useMemo(
-    () => history.filter((h) => !needle || h.query.toLowerCase().includes(needle)),
-    [history, needle]
-  );
-
-  const selectRail = (target: RailPanel) => {
-    if (panel === target && !collapsed) {
-      setCollapsed(true);
-    } else {
-      setPanel(target);
-      setCollapsed(false);
-    }
-  };
-
-  const toggleTable = (name: string) => {
-    setExpandedTables((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
-  };
+  const navItems: { id: ActiveSection; label: string; icon: typeof Terminal }[] = [
+    { id: "query", label: t.nav.query, icon: Terminal },
+    { id: "localhost", label: t.nav.localhost, icon: Server },
+    { id: "erd", label: t.nav.erd, icon: GitFork },
+    { id: "migrator", label: t.nav.migrator, icon: ArrowLeftRight },
+  ];
 
   return (
-    <div className="flex h-full shrink-0 select-none">
-      {/* Beekeeper Left Icon Rail */}
-      <nav className="flex w-12 flex-col items-center justify-between border-r border-zinc-200 bg-zinc-100 py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-        <div className="flex flex-col items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenConnections}
-            title="OmniDB Studio — Switch connection"
-            className="relative mb-2 flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500 text-zinc-950 shadow-2xs transition hover:bg-amber-400"
+    <div className="flex h-full shrink-0">
+      {/* Compact Icon Rail (64px) */}
+      <aside className="flex w-16 shrink-0 flex-col items-center justify-between border-r border-omni-outline-variant bg-omni-surface-lowest py-4">
+        <div className="flex flex-col items-center gap-6">
+          <div
+            className="flex h-10 w-10 items-center justify-center rounded-md bg-omni-primary font-headline text-[15px] font-bold text-omni-on-primary"
+            title="OmniDB v2.0"
           >
-            <Hexagon className="h-5 w-5 fill-amber-400 stroke-zinc-950" />
-            <Database className="absolute h-2.5 w-2.5 text-zinc-950" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => selectRail("entities")}
-            title="Tables & Collections"
-            className={`flex h-9 w-9 items-center justify-center rounded-lg transition ${
-              panel === "entities" && !collapsed
-                ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
-                : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            }`}
-          >
-            <Table2 className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => selectRail("saved")}
-            title="Saved Queries"
-            className={`flex h-9 w-9 items-center justify-center rounded-lg transition ${
-              panel === "saved" && !collapsed
-                ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
-                : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            }`}
-          >
-            <Bookmark className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => selectRail("history")}
-            title="Query History"
-            className={`flex h-9 w-9 items-center justify-center rounded-lg transition ${
-              panel === "history" && !collapsed
-                ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
-                : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            }`}
-          >
-            <History className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="flex flex-col items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onTogglePiiBlur}
-            title={`PII Shield: ${piiBlur ? "ON" : "OFF"}`}
-            className={`flex h-9 w-9 items-center justify-center rounded-lg transition ${
-              piiBlur
-                ? "bg-amber-500/20 text-amber-600 dark:text-amber-300"
-                : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            }`}
-          >
-            {piiBlur ? (
-              <ShieldCheck className="h-4 w-4" />
-            ) : (
-              <ShieldOff className="h-4 w-4" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            title={`Switch to ${theme === "light" ? "Dark" : "Light"} mode`}
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-          >
-            {theme === "light" ? (
-              <Sun className="h-4 w-4 text-amber-500" />
-            ) : (
-              <Moon className="h-4 w-4 text-amber-300" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenConnections}
-            title="Connections"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-rose-100 hover:text-rose-600 dark:text-zinc-400 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
-        </div>
-      </nav>
-
-      {/* Collapsible Context Sidebar */}
-      {!collapsed && (
-        <aside className="flex w-64 flex-col border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-          {/* Colored Connection Strip */}
-          <div className={`h-1 w-full shrink-0 ${colorStyle.bar}`} />
-          <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className={`h-2 w-2 shrink-0 rounded-full ${colorStyle.dot}`} />
-                <p className="truncate text-xs font-bold text-zinc-800 dark:text-zinc-100">
-                  {connection.name}
-                </p>
-              </div>
-              <p className="mt-0.5 truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                {meta.emoji} {meta.label}
-                {schema?.database ? ` · ${schema.database}` : ""}
-              </p>
-            </div>
-            {panel === "entities" && (
-              <button
-                type="button"
-                onClick={onRefreshSchema}
-                title="Refresh schema"
-                className="rounded p-1 text-zinc-400 transition hover:bg-zinc-100 hover:text-amber-600 dark:hover:bg-zinc-800 dark:hover:text-amber-300"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {panel === "history" && history.length > 0 && (
-              <button
-                type="button"
-                onClick={onClearHistory}
-                title="Clear history"
-                className="rounded p-1 text-zinc-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            )}
+            OD
           </div>
-
-          <div className="border-b border-zinc-100 px-2.5 py-2 dark:border-zinc-800/80">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={
-                  panel === "entities"
-                    ? "Filter tables..."
-                    : panel === "saved"
-                    ? "Filter saved queries..."
-                    : "Filter history..."
-                }
-                className="w-full rounded-md border border-zinc-200 bg-zinc-50 py-1 pl-7 pr-6 text-[11px] text-zinc-700 outline-none focus:border-amber-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-              />
-              {search && (
+          <nav aria-label="Main navigation" className="flex flex-col items-center gap-2">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id;
+              return (
                 <button
+                  key={item.id}
                   type="button"
-                  onClick={() => setSearch("")}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                  onClick={() => onSelectSection(item.id)}
+                  title={item.label}
+                  aria-label={item.label}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex h-10 w-10 items-center justify-center rounded-md transition-colors duration-100 ${
+                    active
+                      ? "bg-omni-primary text-omni-on-primary"
+                      : "text-omni-on-surface-variant hover:bg-omni-surface-low hover:text-omni-on-surface"
+                  }`}
                 >
-                  <X className="h-3 w-3" />
+                  <Icon className="h-[18px] w-[18px]" />
                 </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="flex flex-col items-center gap-2">
+          <span className="rounded-sm bg-omni-surface-variant px-1.5 py-1 font-mono text-[10px] font-semibold text-omni-on-surface-variant">
+            WEB
+          </span>
+          <button
+            type="button"
+            onClick={onOpenConnModal}
+            title={t.nav.keychain}
+            aria-label={t.nav.keychain}
+            className="flex h-10 w-10 items-center justify-center rounded-md text-omni-on-surface-variant transition-colors hover:bg-omni-surface-low hover:text-omni-on-surface"
+          >
+            <KeyRound className="h-[18px] w-[18px]" />
+          </button>
+        </div>
+      </aside>
+
+      {/* Collapsible Secondary Contextual Drawer (240px) */}
+      <aside className="flex w-60 shrink-0 flex-col gap-4 overflow-y-auto border-r border-omni-outline-variant bg-omni-surface-low p-3">
+        {activeSection === "query" && (
+          <>
+            <div className="flex items-center justify-between">
+              <span className="font-headline text-[13px] font-semibold text-omni-on-surface">
+                {t.sidebar.universalConnections}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenConnModal}
+                aria-label={t.sidebar.addConnection}
+                title={t.sidebar.addConnection}
+                className="flex h-7 w-7 items-center justify-center rounded-md border border-omni-outline-variant bg-omni-surface-lowest text-omni-on-surface-variant hover:text-omni-on-surface"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+
+            {connections.length === 0 ? (
+              <p className="rounded-md border border-dashed border-omni-outline-variant p-3 text-xs text-omni-on-surface-variant">
+                {t.sidebar.noConnections}
+              </p>
+            ) : (
+              <ul className="flex flex-col gap-1.5">
+                {connections.map((conn) => {
+                  const isActive = activeIds.has(conn.id);
+                  const isSelected = selectedId === conn.id;
+                  const Icon =
+                    conn.engine === "mongo_db"
+                      ? FileCode2
+                      : conn.engine === "sqlite"
+                      ? FolderOpen
+                      : Database;
+                  return (
+                    <li key={conn.id}>
+                      <div
+                        onClick={() => onSelectConnection(conn.id)}
+                        className={`group cursor-pointer rounded-md border px-2 py-2 transition-colors ${
+                          isSelected
+                            ? "border-omni-primary bg-omni-surface-lowest"
+                            : "border-transparent hover:bg-omni-surface-container"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Icon
+                              className={`h-4 w-4 shrink-0 ${
+                                isSelected
+                                  ? "text-omni-primary"
+                                  : "text-omni-on-surface-variant"
+                              }`}
+                            />
+                            <div className="flex min-w-0 flex-col">
+                              <span className="truncate font-mono text-xs text-omni-on-surface">
+                                {conn.name}
+                              </span>
+                              <span className="truncate text-[11px] text-omni-on-surface-variant">
+                                {engineMetaLabel(conn)}
+                              </span>
+                            </div>
+                          </div>
+                          {isActive && (
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full bg-omni-success"
+                              aria-label={t.sidebar.connected}
+                            />
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between gap-1 pt-1">
+                          {isActive ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDisconnect(conn.id);
+                              }}
+                              className="rounded-sm border border-omni-outline-variant bg-omni-surface-low px-2 py-0.5 text-[10px] font-semibold text-omni-on-surface-variant hover:text-omni-on-surface"
+                            >
+                              {t.sidebar.disconnect}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onConnect(conn.id);
+                              }}
+                              className="rounded-sm bg-omni-primary px-2 py-0.5 text-[10px] font-semibold text-omni-on-primary hover:bg-omni-primary-hover"
+                            >
+                              {t.sidebar.connect}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDelete(conn.id);
+                            }}
+                            aria-label={t.sidebar.deleteConn}
+                            className="rounded p-0.5 text-omni-on-surface-variant opacity-60 hover:text-omni-error hover:opacity-100"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            <div className="flex flex-col gap-2 border-t border-omni-outline-variant pt-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-omni-on-surface-variant">
+                {t.sidebar.tablesLabel(selectedConn?.name ?? "local")}
+              </span>
+              {!schema ? (
+                <p className="text-xs text-omni-on-surface-variant">
+                  {t.sidebar.connectToBrowse}
+                </p>
+              ) : schema.tables.length === 0 ? (
+                <p className="text-xs text-omni-on-surface-variant">
+                  {t.sidebar.noTables}
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-1 font-mono text-xs">
+                  {schema.tables.map((tbl, i) => (
+                    <li key={`${tbl.schema ?? "default"}.${tbl.name}`}>
+                      <button
+                        type="button"
+                        onClick={() => onPickTable(tbl.name)}
+                        className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left transition-colors ${
+                          i === 0
+                            ? "bg-omni-surface-variant text-omni-on-surface"
+                            : "text-omni-on-surface-variant hover:bg-omni-surface-container hover:text-omni-on-surface"
+                        }`}
+                      >
+                        <span className="truncate">{tbl.name}</span>
+                        <span className="tabular-nums text-[11px] text-omni-on-surface-variant">
+                          {tbl.columns.length}c
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
-          </div>
+          </>
+        )}
 
-          <div className="flex-1 overflow-y-auto px-2 py-2">
-            {panel === "entities" && (
-              <>
-                <p className="mb-1.5 px-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                  {connection.engine === "mongo_db" ? "Collections" : "Tables"} (
-                  {tables.length})
-                </p>
-                {tables.length === 0 ? (
-                  <p className="px-2 py-3 text-[11px] text-zinc-400">
-                    No entities found.
-                  </p>
-                ) : (
-                  <ul className="space-y-0.5">
-                    {tables.map((table) => {
-                      const isOpen = expandedTables.has(table.name);
-                      return (
-                        <li key={`${table.schema ?? "default"}.${table.name}`}>
-                          <div className="group flex items-center gap-0.5 rounded-md px-1 py-1 hover:bg-amber-50 dark:hover:bg-zinc-800/80">
-                            <button
-                              type="button"
-                              onClick={() => toggleTable(table.name)}
-                              className="rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                            >
-                              {isOpen ? (
-                                <ChevronDown className="h-3 w-3" />
-                              ) : (
-                                <ChevronRight className="h-3 w-3" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onOpenTable(table.name, "data")}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-zinc-700 group-hover:text-zinc-950 dark:text-zinc-200 dark:group-hover:text-white"
-                            >
-                              <Table2 className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                              <span className="truncate font-medium">
-                                {table.name}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onOpenTable(table.name, "structure")}
-                              title="View table structure"
-                              className="rounded p-1 text-zinc-400 opacity-0 transition hover:bg-amber-100 hover:text-amber-700 group-hover:opacity-100 dark:hover:bg-amber-500/20 dark:hover:text-amber-300"
-                            >
-                              <Columns3 className="h-3 w-3" />
-                            </button>
-                          </div>
-
-                          {isOpen && (
-                            <ul className="ml-5 space-y-0.5 border-l border-zinc-200 py-1 pl-2 dark:border-zinc-800">
-                              {table.columns.map((col) => (
-                                <li
-                                  key={col.name}
-                                  className="flex items-center justify-between gap-2 py-0.5 text-[11px]"
-                                >
-                                  <span className="flex min-w-0 items-center gap-1 font-mono text-zinc-600 dark:text-zinc-300">
-                                    {col.is_primary_key && (
-                                      <KeyRound className="h-2.5 w-2.5 shrink-0 text-amber-500" />
-                                    )}
-                                    {!col.is_primary_key && col.foreign_key_table && (
-                                      <Link2 className="h-2.5 w-2.5 shrink-0 text-indigo-500" />
-                                    )}
-                                    <span className="truncate">{col.name}</span>
-                                  </span>
-                                  <span className="shrink-0 text-[9px] uppercase text-zinc-400">
-                                    {col.data_type || "any"}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </>
-            )}
-
-            {panel === "saved" && (
-              <>
-                <p className="mb-1.5 px-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                  Saved Queries ({filteredSaved.length})
-                </p>
-                {filteredSaved.length === 0 ? (
-                  <p className="px-2 py-3 text-[11px] text-zinc-400">
-                    Click "Save" in a SQL tab to bookmark queries here.
-                  </p>
-                ) : (
-                  <ul className="space-y-1">
-                    {filteredSaved.map((item) => (
-                      <li
-                        key={item.id}
-                        className="group flex items-center justify-between gap-1 rounded-md border border-transparent px-2 py-1.5 hover:border-zinc-200 hover:bg-zinc-50 dark:hover:border-zinc-700 dark:hover:bg-zinc-800/70"
+        {activeSection === "localhost" && (
+          <>
+            <div className="flex items-center justify-between">
+              <span className="font-headline text-[13px] font-semibold text-omni-on-surface">
+                {t.sidebar.projectAutoBoot}
+              </span>
+              <span className="rounded-sm bg-omni-success-container px-1.5 py-0.5 font-mono text-[11px] font-semibold text-omni-on-success-container">
+                .env
+              </span>
+            </div>
+            <p className="text-xs text-omni-on-surface-variant">
+              {t.sidebar.autoBootDesc}
+            </p>
+            <ul className="flex flex-col gap-2">
+              {projects.map((proj) => (
+                <li key={proj.id}>
+                  <button
+                    type="button"
+                    onClick={() => onActivateProject(proj.id)}
+                    className={`flex w-full flex-col gap-1 rounded-md border p-2.5 text-left transition-colors ${
+                      proj.active
+                        ? "border-omni-primary bg-omni-surface-lowest"
+                        : "border-omni-outline-variant bg-omni-surface-lowest hover:bg-omni-surface-container"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs text-omni-on-surface">
+                        {proj.name}
+                      </span>
+                      <span
+                        className={`rounded-sm px-1.5 py-0.5 text-[10px] font-semibold ${
+                          proj.active
+                            ? "bg-omni-success-container text-omni-on-success-container"
+                            : "bg-omni-surface-container text-omni-on-surface-variant"
+                        }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => onOpenSavedQuery(item)}
-                          className="min-w-0 flex-1 text-left"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                            <span className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-100">
-                              {item.name}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-400">
-                            {item.query}
-                          </p>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteSavedQuery(item.id)}
-                          className="rounded p-1 text-zinc-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            )}
+                        {proj.active ? t.sidebar.statusActive : t.sidebar.statusSleep}
+                      </span>
+                    </div>
+                    <span className="truncate font-mono text-[11px] text-omni-on-surface-variant">
+                      {proj.envPath}
+                    </span>
+                    <span className="text-[11px] text-omni-on-surface-variant">
+                      {proj.engineLabel}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
 
-            {panel === "history" && (
-              <>
-                <p className="mb-1.5 px-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                  Recent History ({filteredHistory.length})
+        {activeSection === "erd" && (
+          <>
+            <div className="flex items-center justify-between">
+              <span className="font-headline text-[13px] font-semibold text-omni-on-surface">
+                {t.sidebar.schemaRelations}
+              </span>
+              <span className="font-mono text-[11px] text-omni-on-surface-variant">
+                {schema?.database ?? "public"}
+              </span>
+            </div>
+            <ul className="flex flex-col gap-1 font-mono text-xs">
+              {(schema?.tables.length
+                ? schema.tables.map((tbl) => ({
+                    name: tbl.name,
+                    tag: tbl.columns.some((c) => c.foreign_key_table) ? "FK" : "PK",
+                  }))
+                : [
+                    { name: "users", tag: "PK" },
+                    { name: "invoices", tag: "FK" },
+                    { name: "payments", tag: "FK" },
+                  ]
+              ).map((entry) => (
+                <li
+                  key={entry.name}
+                  className="flex items-center justify-between rounded-md border border-omni-outline-variant bg-omni-surface-lowest px-2 py-1"
+                >
+                  <span>{entry.name}</span>
+                  <span
+                    className={`font-semibold ${
+                      entry.tag === "PK" ? "text-omni-primary" : "text-omni-warning"
+                    }`}
+                  >
+                    {entry.tag}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-col gap-1 border-t border-omni-outline-variant pt-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-omni-on-surface-variant">
+                {t.sidebar.detectedFks}
+              </span>
+              {(fks.length
+                ? fks
+                : [
+                    "invoices.user_id → users.id",
+                    "payments.invoice_id → invoices.id",
+                  ]
+              ).map((fk) => (
+                <p key={fk} className="font-mono text-[11px] text-omni-on-surface-variant">
+                  {fk}
                 </p>
-                {filteredHistory.length === 0 ? (
-                  <p className="px-2 py-3 text-[11px] text-zinc-400">
-                    Executed queries appear here automatically.
-                  </p>
-                ) : (
-                  <ul className="space-y-1">
-                    {filteredHistory.map((item) => (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          onClick={() => onOpenHistoryQuery(item.query)}
-                          className="w-full rounded-md border border-transparent px-2 py-1.5 text-left transition hover:border-zinc-200 hover:bg-zinc-50 dark:hover:border-zinc-700 dark:hover:bg-zinc-800/70"
-                        >
-                          <p className="truncate font-mono text-[11px] text-zinc-700 dark:text-zinc-200">
-                            {item.query}
-                          </p>
-                          <div className="mt-1 flex items-center gap-2 text-[10px] text-zinc-400">
-                            <span className="inline-flex items-center gap-0.5">
-                              <Clock className="h-2.5 w-2.5" />
-                              {item.executedAt}
-                            </span>
-                            {item.error ? (
-                              <span className="rounded bg-rose-100 px-1 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300">
-                                err
-                              </span>
-                            ) : (
-                              <span>
-                                {item.rowCount}r · {item.durationMs}ms
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            )}
-          </div>
-        </aside>
-      )}
+              ))}
+            </div>
+          </>
+        )}
+
+        {activeSection === "migrator" && (
+          <>
+            <span className="font-headline text-[13px] font-semibold text-omni-on-surface">
+              {t.sidebar.migrationPipeline}
+            </span>
+            <ul className="flex flex-col gap-1.5">
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onSelectMigratorTab("export")}
+                  className={`w-full rounded-md border px-2.5 py-2 text-left text-xs font-medium ${
+                    migratorTab === "export"
+                      ? "border-omni-primary bg-omni-surface-lowest text-omni-on-surface"
+                      : "border-omni-outline-variant bg-omni-surface-lowest text-omni-on-surface-variant"
+                  }`}
+                >
+                  {t.sidebar.pipeExport}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onSelectMigratorTab("diff")}
+                  className={`w-full rounded-md border px-2.5 py-2 text-left text-xs font-medium ${
+                    migratorTab === "diff"
+                      ? "border-omni-primary bg-omni-surface-lowest text-omni-on-surface"
+                      : "border-omni-outline-variant bg-omni-surface-lowest text-omni-on-surface-variant"
+                  }`}
+                >
+                  {t.sidebar.pipeDiff}
+                </button>
+              </li>
+            </ul>
+            <div className="flex flex-col gap-2 border-t border-omni-outline-variant pt-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-omni-on-surface-variant">
+                {t.sidebar.safeExportOrder}
+              </span>
+              <ol className="flex flex-col gap-1 font-mono text-xs text-omni-on-surface-variant">
+                <li>1. CREATE TABLE (DDL)</li>
+                <li>2. INSERT DATA (Batch)</li>
+                <li>3. INDEX &amp; FOREIGN KEY</li>
+              </ol>
+            </div>
+          </>
+        )}
+      </aside>
     </div>
   );
 }
