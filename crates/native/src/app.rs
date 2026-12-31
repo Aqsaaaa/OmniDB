@@ -9,6 +9,43 @@ use uuid::Uuid;
 use crate::theme::{self, ThemeMode};
 use crate::views;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarTab {
+    Entities,
+    History,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkspaceTab {
+    pub id: String,
+    pub title: String,
+    pub query: String,
+    pub result: Option<QueryResult>,
+    pub is_table: bool,
+}
+
+impl WorkspaceTab {
+    pub fn sql(title: String, query: String) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            title,
+            query,
+            result: None,
+            is_table: false,
+        }
+    }
+
+    pub fn table(table_name: String, query: String) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            title: table_name,
+            query,
+            result: None,
+            is_table: true,
+        }
+    }
+}
+
 pub enum CoreCommand {
     AddConnection(ConnectionConfig),
     SeedDemoSqlite,
@@ -16,6 +53,7 @@ pub enum CoreCommand {
     Connect(String),
     Disconnect(String),
     RunQuery {
+        tab_id: String,
         connection_id: String,
         query: String,
     },
@@ -33,7 +71,16 @@ pub enum CoreEvent {
         connection_id: String,
         schema: SchemaInfo,
     },
-    QueryExecuted(QueryResult),
+    QueryExecuted {
+        tab_id: String,
+        query: String,
+        result: QueryResult,
+    },
+    DemoReady {
+        connection_id: String,
+        schema: SchemaInfo,
+        result: QueryResult,
+    },
     Error(String),
 }
 
@@ -98,12 +145,15 @@ pub struct OmniDbApp {
     cmd_tx: mpsc::UnboundedSender<CoreCommand>,
     event_rx: mpsc::UnboundedReceiver<CoreEvent>,
     pub theme: ThemeMode,
+    pub sidebar_tab: SidebarTab,
     pub connections: Vec<ConnectionConfig>,
     pub active_ids: HashSet<String>,
     pub selected_connection_id: Option<String>,
     pub schema: Option<SchemaInfo>,
-    pub query: String,
-    pub result: Option<QueryResult>,
+    pub tabs: Vec<WorkspaceTab>,
+    pub active_tab: usize,
+    pub tab_counter: usize,
+    pub history: Vec<String>,
     pub pii_blur: bool,
     pub status_message: String,
     pub error_message: Option<String>,
@@ -131,22 +181,19 @@ impl OmniDbApp {
                             let _ = event_tx.send(CoreEvent::Error(e.to_string()));
                         }
                     },
-                    CoreCommand::SeedDemoSqlite => {
-                        match seed_demo_sqlite(&worker_state).await {
-                            Ok((id, schema, result)) => {
-                                send_snapshot(&worker_state, &event_tx).await;
-                                let _ = event_tx.send(CoreEvent::Connected(id.clone()));
-                                let _ = event_tx.send(CoreEvent::SchemaLoaded {
-                                    connection_id: id,
-                                    schema,
-                                });
-                                let _ = event_tx.send(CoreEvent::QueryExecuted(result));
-                            }
-                            Err(e) => {
-                                let _ = event_tx.send(CoreEvent::Error(e.to_string()));
-                            }
+                    CoreCommand::SeedDemoSqlite => match seed_demo_sqlite(&worker_state).await {
+                        Ok((connection_id, schema, result)) => {
+                            send_snapshot(&worker_state, &event_tx).await;
+                            let _ = event_tx.send(CoreEvent::DemoReady {
+                                connection_id,
+                                schema,
+                                result,
+                            });
                         }
-                    }
+                        Err(e) => {
+                            let _ = event_tx.send(CoreEvent::Error(e.to_string()));
+                        }
+                    },
                     CoreCommand::DeleteConnection(id) => {
                         match worker_state.remove_connection(&id).await {
                             Ok(()) => {
@@ -194,11 +241,16 @@ impl OmniDbApp {
                         }
                     },
                     CoreCommand::RunQuery {
+                        tab_id,
                         connection_id,
                         query,
                     } => match worker_state.execute_query(&connection_id, &query).await {
-                        Ok(res) => {
-                            let _ = event_tx.send(CoreEvent::QueryExecuted(res));
+                        Ok(result) => {
+                            let _ = event_tx.send(CoreEvent::QueryExecuted {
+                                tab_id,
+                                query,
+                                result,
+                            });
                         }
                         Err(e) => {
                             let _ = event_tx.send(CoreEvent::Error(e.to_string()));
@@ -215,14 +267,20 @@ impl OmniDbApp {
             cmd_tx,
             event_rx,
             theme: initial_theme,
+            sidebar_tab: SidebarTab::Entities,
             connections: Vec::new(),
             active_ids: HashSet::new(),
             selected_connection_id: None,
             schema: None,
-            query: "SELECT * FROM users;".to_string(),
-            result: None,
+            tabs: vec![WorkspaceTab::sql(
+                "Query #1".to_string(),
+                "SELECT 1 AS status;".to_string(),
+            )],
+            active_tab: 0,
+            tab_counter: 2,
+            history: Vec::new(),
             pii_blur: false,
-            status_message: "Welcome! Try Demo SQLite or add a connection.".to_string(),
+            status_message: "Ready — open Demo SQLite or add a connection".to_string(),
             error_message: None,
             busy: false,
             form: AddConnectionForm::default(),
@@ -233,6 +291,65 @@ impl OmniDbApp {
         self.error_message = None;
         self.busy = true;
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    pub fn current_tab(&self) -> &WorkspaceTab {
+        &self.tabs[self.active_tab.min(self.tabs.len() - 1)]
+    }
+
+    pub fn current_tab_mut(&mut self) -> &mut WorkspaceTab {
+        let idx = self.active_tab.min(self.tabs.len() - 1);
+        &mut self.tabs[idx]
+    }
+
+    pub fn new_sql_tab(&mut self, query: String) {
+        let title = format!("Query #{}", self.tab_counter);
+        self.tab_counter += 1;
+        self.tabs.push(WorkspaceTab::sql(title, query));
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    pub fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 {
+            self.tabs[0] = WorkspaceTab::sql("Query #1".to_string(), String::new());
+            self.active_tab = 0;
+            return;
+        }
+        self.tabs.remove(idx);
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        }
+    }
+
+    pub fn open_table_tab(&mut self, table_name: String) {
+        let query = match self.active_engine() {
+            Some(DatabaseEngine::MongoDb) => format!(
+                r#"{{"collection": "{table_name}", "action": "find", "limit": 100}}"#
+            ),
+            _ => format!("SELECT * FROM {table_name} LIMIT 100;"),
+        };
+
+        let tab_idx = if let Some(pos) = self
+            .tabs
+            .iter()
+            .position(|t| t.is_table && t.title == table_name)
+        {
+            self.tabs[pos].query = query.clone();
+            pos
+        } else {
+            self.tabs.push(WorkspaceTab::table(table_name, query.clone()));
+            self.tabs.len() - 1
+        };
+        self.active_tab = tab_idx;
+
+        if let Some(conn_id) = self.selected_connection_id.clone() {
+            let tab_id = self.tabs[tab_idx].id.clone();
+            self.send(CoreCommand::RunQuery {
+                tab_id,
+                connection_id: conn_id,
+                query,
+            });
+        }
     }
 
     pub fn active_engine(&self) -> Option<DatabaseEngine> {
@@ -256,7 +373,7 @@ impl OmniDbApp {
                 }
                 CoreEvent::Connected(id) => {
                     self.selected_connection_id = Some(id);
-                    self.status_message = "Connected!".to_string();
+                    self.status_message = "Connected".to_string();
                 }
                 CoreEvent::Disconnected(id) => {
                     if self.selected_connection_id.as_deref() == Some(id.as_str()) {
@@ -274,14 +391,44 @@ impl OmniDbApp {
                         self.schema = Some(schema);
                     }
                 }
-                CoreEvent::QueryExecuted(res) => {
+                CoreEvent::QueryExecuted {
+                    tab_id,
+                    query,
+                    result,
+                } => {
+                    let trimmed = query.trim().to_string();
+                    if !trimmed.is_empty() && self.history.first() != Some(&trimmed) {
+                        self.history.insert(0, trimmed);
+                        self.history.truncate(30);
+                    }
                     self.status_message = format!(
                         "{} rows | {} affected | {} ms",
-                        res.rows.len(),
-                        res.affected_rows,
-                        res.execution_time_ms
+                        result.rows.len(),
+                        result.affected_rows,
+                        result.execution_time_ms
                     );
-                    self.result = Some(res);
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.result = Some(result);
+                    }
+                }
+                CoreEvent::DemoReady {
+                    connection_id,
+                    schema,
+                    result,
+                } => {
+                    self.selected_connection_id = Some(connection_id);
+                    self.schema = Some(schema);
+                    let mut users_tab =
+                        WorkspaceTab::table("users".to_string(), "SELECT * FROM users;".to_string());
+                    users_tab.result = Some(result);
+                    let sql_tab = WorkspaceTab::sql(
+                        "Query #1".to_string(),
+                        "SELECT u.full_name, o.item, o.total\nFROM users u\nJOIN orders o ON o.user_id = u.id;".to_string(),
+                    );
+                    self.tabs = vec![users_tab, sql_tab];
+                    self.active_tab = 0;
+                    self.tab_counter = 2;
+                    self.status_message = "Demo Playground ready!".to_string();
                 }
                 CoreEvent::Error(msg) => {
                     self.error_message = Some(msg.clone());
@@ -353,78 +500,58 @@ impl eframe::App for OmniDbApp {
         self.drain_events();
         let p = theme::palette(self.theme);
 
-        egui::TopBottomPanel::top("top_bar")
-            .exact_height(48.0)
+        // Beekeeper Bottom Status Bar
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(28.0)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("OmniDB")
-                            .size(18.0)
-                            .strong()
-                            .color(p.primary),
-                    );
-                    ui.label(
-                        egui::RichText::new("v2.0")
-                            .small()
-                            .strong()
-                            .color(p.muted),
-                    );
-
+                    if self.busy {
+                        ui.spinner();
+                    }
                     if let Some(id) = self.selected_connection_id.as_deref() {
                         if let Some(conn) = self.connections.iter().find(|c| c.id == id) {
-                            ui.separator();
                             let dot = if self.active_ids.contains(id) {
                                 p.success
                             } else {
                                 p.muted
                             };
                             ui.colored_label(dot, "●");
-                            ui.label(egui::RichText::new(&conn.name).strong());
+                            ui.strong(&conn.name);
                             ui.colored_label(
                                 theme::engine_color(conn.engine, self.theme.is_dark()),
                                 views::sidebar::engine_badge(conn.engine),
                             );
+                            ui.separator();
                         }
                     }
 
+                    if let Some(err) = self.error_message.as_deref() {
+                        ui.colored_label(p.danger, err);
+                    } else {
+                        ui.colored_label(p.muted, &self.status_message);
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let theme_label = if self.theme.is_dark() {
-                            "Dark"
-                        } else {
-                            "Light"
-                        };
-                        if ui.button(format!("Theme: {theme_label}")).clicked() {
+                        let theme_label = if self.theme.is_dark() { "Dark" } else { "Light" };
+                        if ui.small_button(theme_label).clicked() {
                             self.theme = self.theme.toggle();
                             theme::apply_theme(ctx, self.theme);
                         }
-
-                        let pii_text = if self.pii_blur {
+                        let pii_label = if self.pii_blur {
                             "PII Shield: ON"
                         } else {
                             "PII Shield: OFF"
                         };
                         let pii_btn = if self.pii_blur {
                             egui::Button::new(
-                                egui::RichText::new(pii_text)
-                                    .color(egui::Color32::from_rgb(30, 20, 0)),
+                                egui::RichText::new(pii_label).small().color(p.primary_text),
                             )
-                            .fill(p.warning)
+                            .fill(p.primary)
                         } else {
-                            egui::Button::new(pii_text)
+                            egui::Button::new(egui::RichText::new(pii_label).small())
                         };
                         if ui.add(pii_btn).clicked() {
                             self.pii_blur = !self.pii_blur;
-                        }
-
-                        let demo_btn = egui::Button::new(
-                            egui::RichText::new("Demo SQLite")
-                                .strong()
-                                .color(egui::Color32::from_rgb(30, 20, 0)),
-                        )
-                        .fill(egui::Color32::from_rgb(251, 191, 36));
-                        if ui.add_enabled(!self.busy, demo_btn).clicked() {
-                            self.query = "SELECT * FROM users;".to_string();
-                            self.send(CoreCommand::SeedDemoSqlite);
                         }
                     });
                 });
@@ -433,24 +560,53 @@ impl eframe::App for OmniDbApp {
         views::sidebar::show(ctx, self);
         views::sidebar::show_add_modal(ctx, self);
 
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            // Beekeeper Multi-Tab Strip
+            let mut select_tab = None;
+            let mut close_tab_idx = None;
+            let mut add_tab = false;
+
             ui.horizontal(|ui| {
-                if self.busy {
-                    ui.spinner();
+                for (idx, tab) in self.tabs.iter().enumerate() {
+                    let is_active = idx == self.active_tab;
+                    let text = if is_active {
+                        egui::RichText::new(&tab.title)
+                            .strong()
+                            .color(p.primary_text)
+                    } else {
+                        egui::RichText::new(&tab.title).color(p.muted)
+                    };
+                    let btn = if is_active {
+                        egui::Button::new(text).fill(p.primary)
+                    } else {
+                        egui::Button::new(text).fill(p.card_bg)
+                    };
+                    if ui.add(btn).clicked() {
+                        select_tab = Some(idx);
+                    }
+                    if ui.small_button("×").clicked() {
+                        close_tab_idx = Some(idx);
+                    }
+                    ui.add_space(4.0);
                 }
-                if let Some(err) = self.error_message.as_deref() {
-                    ui.colored_label(p.danger, err);
-                } else {
-                    ui.colored_label(p.muted, &self.status_message);
+                if ui.button("+").on_hover_text("New SQL Tab").clicked() {
+                    add_tab = true;
                 }
             });
-        });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            views::editor::show(ui, self);
-            ui.add_space(6.0);
+            if let Some(idx) = select_tab {
+                self.active_tab = idx;
+            }
+            if let Some(idx) = close_tab_idx {
+                self.close_tab(idx);
+            }
+            if add_tab {
+                self.new_sql_tab(String::new());
+            }
+
             ui.separator();
-            ui.add_space(4.0);
+            views::editor::show(ui, self);
+            ui.separator();
             views::table::show(ui, self);
         });
     }

@@ -18,12 +18,12 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
     let p = theme::palette(app.theme);
     let mut run_demo = false;
 
-    let Some(result) = &app.result else {
+    let Some(result) = &app.current_tab().result else {
         ui.centered_and_justified(|ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space(32.0);
+                ui.add_space(28.0);
                 ui.label(
-                    egui::RichText::new("Welcome to OmniDB!")
+                    egui::RichText::new("OmniDB Studio")
                         .size(20.0)
                         .strong()
                         .color(p.primary),
@@ -31,16 +31,16 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
                 ui.add_space(4.0);
                 ui.colored_label(
                     p.muted,
-                    "Connect a database or launch an instant SQLite playground.",
+                    "Select a table, run a query, or launch Demo SQLite.",
                 );
                 if app.selected_connection_id.is_none() {
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
                     let btn = egui::Button::new(
-                        egui::RichText::new("Try Demo SQLite")
+                        egui::RichText::new("Quick Demo SQLite")
                             .strong()
-                            .color(egui::Color32::from_rgb(30, 20, 0)),
+                            .color(p.primary_text),
                     )
-                    .fill(egui::Color32::from_rgb(251, 191, 36));
+                    .fill(p.primary);
                     if ui.add_enabled(!app.busy, btn).clicked() {
                         run_demo = true;
                     }
@@ -48,7 +48,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
             });
         });
         if run_demo {
-            app.query = "SELECT * FROM users;".to_string();
             app.send(CoreCommand::SeedDemoSqlite);
         }
         return;
@@ -58,17 +57,17 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
         egui::Frame::new()
             .fill(p.card_bg)
             .stroke(egui::Stroke::new(1.0_f32, p.success))
-            .corner_radius(12)
-            .inner_margin(16)
+            .corner_radius(10)
+            .inner_margin(14)
             .show(ui, |ui| {
                 ui.colored_label(
                     p.success,
-                    egui::RichText::new("Statement executed cleanly!").strong(),
+                    egui::RichText::new("Statement executed cleanly").strong(),
                 );
                 ui.colored_label(
                     p.muted,
                     format!(
-                        "{} rows affected in {} ms.",
+                        "{} rows affected in {} ms",
                         result.affected_rows, result.execution_time_ms
                     ),
                 );
@@ -86,25 +85,26 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
 
         for _ in 0..col_count {
-            builder = builder.column(Column::initial(160.0).at_least(90.0).resizable(true));
+            builder = builder.column(Column::initial(155.0).at_least(85.0).resizable(true));
         }
 
         builder
-            .header(28.0, |mut header| {
+            .header(26.0, |mut header| {
                 for (idx, col) in result.columns.iter().enumerate() {
                     header.col(|ui| {
                         let is_pii = result.pii_columns.contains(&idx);
+                        ui.strong(col);
                         if is_pii {
-                            ui.strong(col);
-                            ui.colored_label(p.warning, egui::RichText::new("PII").small().strong());
-                        } else {
-                            ui.strong(col);
+                            ui.colored_label(
+                                p.warning,
+                                egui::RichText::new("PII").small().strong(),
+                            );
                         }
                     });
                 }
             })
             .body(|body| {
-                body.rows(24.0, result.rows.len(), |mut row| {
+                body.rows(23.0, result.rows.len(), |mut row| {
                     let row_data = &result.rows[row.index()];
                     for (idx, cell) in row_data.iter().enumerate() {
                         row.col(|ui| {

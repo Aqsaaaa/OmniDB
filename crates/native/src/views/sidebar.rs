@@ -1,7 +1,7 @@
 use eframe::egui;
 use omnidb_core::DatabaseEngine;
 
-use crate::app::{CoreCommand, OmniDbApp};
+use crate::app::{CoreCommand, OmniDbApp, SidebarTab};
 use crate::theme;
 
 pub fn engine_badge(engine: DatabaseEngine) -> &'static str {
@@ -16,40 +16,50 @@ pub fn engine_badge(engine: DatabaseEngine) -> &'static str {
 
 pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
     let mut pending_cmd: Option<CoreCommand> = None;
-    let mut next_query: Option<String> = None;
+    let mut open_table: Option<String> = None;
+    let mut open_history: Option<String> = None;
     let dark = app.theme.is_dark();
     let p = theme::palette(app.theme);
 
     egui::SidePanel::left("sidebar")
-        .default_width(275.0)
+        .default_width(270.0)
         .resizable(true)
         .show(ctx, |ui| {
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Connections").strong());
+                ui.label(
+                    egui::RichText::new("OmniDB Studio")
+                        .size(15.0)
+                        .strong()
+                        .color(p.primary),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let add_btn = egui::Button::new(
-                        egui::RichText::new("+ New").color(egui::Color32::WHITE).strong(),
+                    let demo_btn = egui::Button::new(
+                        egui::RichText::new("Demo").small().strong().color(p.primary_text),
                     )
                     .fill(p.primary);
-                    if ui.add(add_btn).clicked() {
+                    if ui.add_enabled(!app.busy, demo_btn).clicked() {
+                        pending_cmd = Some(CoreCommand::SeedDemoSqlite);
+                    }
+                    if ui.small_button("+ New").clicked() {
                         app.form.open = true;
                     }
                 });
             });
-            ui.add_space(4.0);
             ui.separator();
-            ui.add_space(4.0);
 
             if app.connections.is_empty() {
                 egui::Frame::new()
                     .fill(p.accent_bg)
-                    .corner_radius(10)
-                    .inner_margin(10)
+                    .corner_radius(8)
+                    .inner_margin(8)
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new("No connections yet.").strong());
                         ui.label(
-                            egui::RichText::new("Click + New or Demo SQLite to start.")
+                            egui::RichText::new("No connections yet")
+                                .small()
+                                .strong(),
+                        );
+                        ui.label(
+                            egui::RichText::new("Click Demo or + New to start.")
                                 .small()
                                 .color(p.muted),
                         );
@@ -70,129 +80,129 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                 egui::Frame::new()
                     .fill(fill)
                     .stroke(stroke)
-                    .corner_radius(10)
-                    .inner_margin(8)
+                    .corner_radius(8)
+                    .inner_margin(6)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let dot = if is_active { p.success } else { p.muted };
                             ui.colored_label(dot, "●");
                             if ui
-                                .selectable_label(
-                                    is_selected,
-                                    egui::RichText::new(&conn.name).strong(),
-                                )
+                                .selectable_label(is_selected, egui::RichText::new(&conn.name).strong())
                                 .clicked()
                                 && is_active
                             {
                                 app.selected_connection_id = Some(conn.id.clone());
                                 pending_cmd = Some(CoreCommand::RefreshSchema(conn.id.clone()));
                             }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.colored_label(
-                                        theme::engine_color(conn.engine, dark),
-                                        egui::RichText::new(engine_badge(conn.engine))
-                                            .small()
-                                            .strong(),
-                                    );
-                                },
-                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.colored_label(
+                                    theme::engine_color(conn.engine, dark),
+                                    egui::RichText::new(engine_badge(conn.engine)).small().strong(),
+                                );
+                            });
                         });
-                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             if is_active {
-                                let btn = egui::Button::new("Disconnect").fill(p.panel_bg);
-                                if ui.add(btn).clicked() {
+                                if ui.small_button("Disconnect").clicked() {
                                     pending_cmd = Some(CoreCommand::Disconnect(conn.id.clone()));
                                 }
                             } else {
                                 let btn = egui::Button::new(
-                                    egui::RichText::new("Connect").color(egui::Color32::WHITE),
+                                    egui::RichText::new("Connect").small().color(p.primary_text),
                                 )
-                                .fill(p.success);
+                                .fill(p.primary);
                                 if ui.add(btn).clicked() {
                                     pending_cmd = Some(CoreCommand::Connect(conn.id.clone()));
                                 }
                             }
                             if ui
-                                .button(egui::RichText::new("Delete").color(p.danger))
+                                .small_button(egui::RichText::new("Delete").color(p.danger))
                                 .clicked()
                             {
                                 pending_cmd = Some(CoreCommand::DeleteConnection(conn.id.clone()));
                             }
                         });
                     });
-                ui.add_space(6.0);
+                ui.add_space(4.0);
             }
 
             ui.separator();
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Schema Explorer").strong());
-                if let Some(id) = app.selected_connection_id.clone() {
-                    if ui.small_button("Refresh").clicked() {
-                        pending_cmd = Some(CoreCommand::RefreshSchema(id));
+                ui.selectable_value(&mut app.sidebar_tab, SidebarTab::Entities, "Tables");
+                ui.selectable_value(&mut app.sidebar_tab, SidebarTab::History, "History");
+                if app.sidebar_tab == SidebarTab::Entities {
+                    if let Some(id) = app.selected_connection_id.clone() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Refresh").clicked() {
+                                pending_cmd = Some(CoreCommand::RefreshSchema(id));
+                            }
+                        });
                     }
                 }
             });
             ui.add_space(4.0);
 
-            let active_engine = app.active_engine();
-            let selected_id = app.selected_connection_id.clone();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if let Some(schema) = &app.schema {
-                    for table in &schema.tables {
-                        egui::CollapsingHeader::new(format!(
-                            "{} ({}c)",
-                            table.name,
-                            table.columns.len()
-                        ))
-                        .id_salt(format!("tbl_{}", table.name))
-                        .show(ui, |ui| {
-                            if ui.small_button("Preview rows").clicked() {
-                                let q = match active_engine {
-                                    Some(DatabaseEngine::MongoDb) => format!(
-                                        r#"{{"collection": "{}", "action": "find", "limit": 100}}"#,
-                                        table.name
-                                    ),
-                                    _ => format!("SELECT * FROM {} LIMIT 100;", table.name),
-                                };
-                                next_query = Some(q.clone());
-                                if let Some(cid) = selected_id.clone() {
-                                    pending_cmd = Some(CoreCommand::RunQuery {
-                                        connection_id: cid,
-                                        query: q,
-                                    });
+            egui::ScrollArea::vertical().show(ui, |ui| match app.sidebar_tab {
+                SidebarTab::Entities => {
+                    if let Some(schema) = &app.schema {
+                        for table in &schema.tables {
+                            egui::CollapsingHeader::new(format!(
+                                "{} ({}c)",
+                                table.name,
+                                table.columns.len()
+                            ))
+                            .id_salt(format!("tbl_{}", table.name))
+                            .show(ui, |ui| {
+                                if ui.small_button("Open Data Tab").clicked() {
+                                    open_table = Some(table.name.clone());
                                 }
-                            }
-                            for col in &table.columns {
-                                let tag = if col.is_primary_key {
-                                    " [PK]"
-                                } else if col.foreign_key_table.is_some() {
-                                    " [FK]"
-                                } else {
-                                    ""
-                                };
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "  {}  {}{}",
-                                        col.name, col.data_type, tag
-                                    ))
-                                    .small()
-                                    .color(p.muted),
-                                );
-                            }
-                        });
+                                for col in &table.columns {
+                                    let tag = if col.is_primary_key {
+                                        " [PK]"
+                                    } else if col.foreign_key_table.is_some() {
+                                        " [FK]"
+                                    } else {
+                                        ""
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "  {}  {}{}",
+                                            col.name, col.data_type, tag
+                                        ))
+                                        .small()
+                                        .color(p.muted),
+                                    );
+                                }
+                            });
+                        }
+                    } else {
+                        ui.colored_label(p.muted, "Connect to browse tables.");
                     }
-                } else {
-                    ui.colored_label(p.muted, "Connect to browse tables & columns.");
+                }
+                SidebarTab::History => {
+                    if app.history.is_empty() {
+                        ui.colored_label(p.muted, "No queries run yet.");
+                    } else {
+                        for item in &app.history {
+                            let label = if item.len() > 40 {
+                                format!("{}...", &item[..40])
+                            } else {
+                                item.clone()
+                            };
+                            if ui.small_button(label).clicked() {
+                                open_history = Some(item.clone());
+                            }
+                        }
+                    }
                 }
             });
         });
 
-    if let Some(q) = next_query {
-        app.query = q;
+    if let Some(table_name) = open_table {
+        app.open_table_tab(table_name);
+    }
+    if let Some(q) = open_history {
+        app.new_sql_tab(q);
     }
     if let Some(cmd) = pending_cmd {
         app.send(cmd);
@@ -208,7 +218,7 @@ pub fn show_add_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
     let mut save_config = None;
     let mut close_modal = false;
 
-    egui::Window::new("Add a New Database")
+    egui::Window::new("New Connection")
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -283,7 +293,7 @@ pub fn show_add_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
                     ui.end_row();
                 });
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
                     close_modal = true;
@@ -292,7 +302,7 @@ pub fn show_add_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
                 let save_btn = egui::Button::new(
                     egui::RichText::new("Save Connection")
                         .strong()
-                        .color(egui::Color32::WHITE),
+                        .color(p.primary_text),
                 )
                 .fill(p.primary);
                 if ui.add_enabled(can_save, save_btn).clicked() {

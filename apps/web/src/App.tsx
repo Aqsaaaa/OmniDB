@@ -2,40 +2,80 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Braces,
   Check,
+  Columns3,
   Copy,
-  Database,
-  Moon,
+  FileCode2,
   Plus,
-  Sparkles,
-  Sun,
+  RefreshCw,
+  ShieldCheck,
   Table,
+  Table2,
   X,
 } from "lucide-react";
+import {
+  CONN_COLOR_STYLES,
+  ConnectionLauncher,
+  ENGINE_META,
+} from "./components/ConnectionLauncher";
 import { DataTable } from "./components/DataTable";
 import { JsonTree } from "./components/JsonTree";
 import { QueryEditor } from "./components/QueryEditor";
-import { ENGINE_META, Sidebar } from "./components/Sidebar";
+import { Sidebar } from "./components/Sidebar";
+import { TableStructureView } from "./components/TableStructureView";
 import { api } from "./services/api";
 import type {
+  ConnectionColor,
   ConnectionConfig,
   CreateConnectionPayload,
-  QueryResult,
+  DatabaseEngine,
+  QueryHistoryItem,
+  SavedQuery,
   SchemaInfo,
+  WorkspaceTab,
 } from "./types";
 
-type ResultView = "table" | "json";
 type ThemeMode = "light" | "dark";
 
 const THEME_KEY = "omnidb-theme";
+const COLORS_KEY = "omnidb-conn-colors";
+const SAVED_KEY = "omnidb-saved-queries";
+const HISTORY_KEY = "omnidb-query-history";
 
-function loadInitialTheme(): ThemeMode {
+function readStorage<T>(key: string, fallback: T): T {
   try {
-    const saved = window.localStorage.getItem(THEME_KEY);
-    if (saved === "light" || saved === "dark") return saved;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorage(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore storage errors
   }
-  return "light";
+}
+
+function makeId() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function buildTableQuery(
+  engine: DatabaseEngine,
+  tableName: string,
+  limit: number
+): string {
+  if (engine === "mongo_db") {
+    return JSON.stringify(
+      { collection: tableName, action: "find", limit },
+      null,
+      2
+    );
+  }
+  return `SELECT * FROM ${tableName} LIMIT ${limit};`;
 }
 
 function csvEscape(val: unknown): string {
@@ -44,32 +84,73 @@ function csvEscape(val: unknown): string {
   return s;
 }
 
+function makeSqlTab(index: number, query = "SELECT 1 AS status;", title?: string): WorkspaceTab {
+  return {
+    id: makeId(),
+    title: title ?? `Query #${index}`,
+    kind: "sql",
+    query,
+    result: null,
+    resultView: "table",
+    error: null,
+  };
+}
+
 export default function App() {
-  const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_KEY);
+      if (saved === "light" || saved === "dark") return saved;
+    } catch {
+      // ignore
+    }
+    return "light";
+  });
+  const [connColors, setConnColors] = useState<Record<string, ConnectionColor>>(
+    () => readStorage(COLORS_KEY, {})
+  );
+  const [savedQueries, setSavedQueries] = useState<SavedQuery[]>(() =>
+    readStorage(SAVED_KEY, [])
+  );
+  const [history, setHistory] = useState<QueryHistoryItem[]>(() =>
+    readStorage(HISTORY_KEY, [])
+  );
+
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [activeIds, setActiveIds] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showLauncher, setShowLauncher] = useState(true);
   const [schema, setSchema] = useState<SchemaInfo | null>(null);
-  const [query, setQuery] = useState("SELECT 1 AS status;");
-  const [result, setResult] = useState<QueryResult | null>(null);
-  const [view, setView] = useState<ResultView>("table");
+  const [tabs, setTabs] = useState<WorkspaceTab[]>([makeSqlTab(1)]);
+  const [activeTabId, setActiveTabId] = useState<string>("");
+  const [tabCounter, setTabCounter] = useState(2);
   const [piiBlur, setPiiBlur] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [launcherError, setLauncherError] = useState<string | null>(null);
   const [copied, setCopied] = useState<"json" | "csv" | null>(null);
+
+  useEffect(() => {
+    if (!activeTabId && tabs.length > 0) {
+      setActiveTabId(tabs[0].id);
+    }
+  }, [activeTabId, tabs]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     try {
       window.localStorage.setItem(THEME_KEY, theme);
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [theme]);
 
+  useEffect(() => writeStorage(COLORS_KEY, connColors), [connColors]);
+  useEffect(() => writeStorage(SAVED_KEY, savedQueries), [savedQueries]);
+  useEffect(() => writeStorage(HISTORY_KEY, history), [history]);
+
   const selectedConn = connections.find((c) => c.id === selectedId);
   const isConnected = selectedId ? activeIds.has(selectedId) : false;
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
 
   const refreshConnections = useCallback(async () => {
     const data = await api.listConnections();
@@ -79,33 +160,118 @@ export default function App() {
 
   const loadSchema = useCallback(async (id: string) => {
     try {
-      const nextSchema = await api.getSchema(id);
-      setSchema(nextSchema);
+      const next = await api.getSchema(id);
+      setSchema(next);
     } catch {
       setSchema(null);
     }
   }, []);
 
   useEffect(() => {
-    refreshConnections().catch((err) => setError(String(err)));
+    refreshConnections().catch((err) => setLauncherError(String(err)));
   }, [refreshConnections]);
 
-  const runQueryFor = useCallback(async (id: string, sql: string) => {
-    // Pass false so the UI can toggle PII Shield instantly without re-running the query;
-    // server-side masking remains available via the API `pii_blur` field.
-    const res = await api.executeQuery(id, sql, false);
-    setResult(res);
-  }, []);
+  const updateTab = useCallback(
+    (id: string, updater: (tab: WorkspaceTab) => WorkspaceTab) => {
+      setTabs((prev) => prev.map((t) => (t.id === id ? updater(t) : t)));
+    },
+    []
+  );
 
-  const handleCreate = async (payload: CreateConnectionPayload) => {
+  const pushHistory = useCallback(
+    (query: string, durationMs: number, rowCount: number, error?: string) => {
+      const entry: QueryHistoryItem = {
+        id: makeId(),
+        query: query.trim(),
+        executedAt: new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        }),
+        durationMs,
+        rowCount,
+        error,
+      };
+      setHistory((prev) => [entry, ...prev].slice(0, 50));
+    },
+    []
+  );
+
+  const executeIntoTab = useCallback(
+    async (connId: string, tabId: string, sql: string) => {
+      setBusy(true);
+      const started = performance.now();
+      try {
+        // Keep server-side pii_blur false so UI PII Shield toggles instantly.
+        const res = await api.executeQuery(connId, sql, false);
+        updateTab(tabId, (t) => ({ ...t, result: res, error: null }));
+        pushHistory(sql, res.execution_time_ms, res.rows.length);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        updateTab(tabId, (t) => ({ ...t, error: msg }));
+        pushHistory(sql, Math.round(performance.now() - started), 0, msg);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [pushHistory, updateTab]
+  );
+
+  const handleConnect = async (id: string) => {
     setBusy(true);
-    setError(null);
+    setLauncherError(null);
+    try {
+      await api.connect(id);
+      await refreshConnections();
+      setSelectedId(id);
+      await loadSchema(id);
+      setShowLauncher(false);
+      if (tabs.length === 0) {
+        const fresh = makeSqlTab(1);
+        setTabs([fresh]);
+        setActiveTabId(fresh.id);
+      }
+    } catch (err) {
+      setLauncherError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveConnection = async (
+    payload: CreateConnectionPayload,
+    color: ConnectionColor,
+    connectNow: boolean
+  ) => {
+    setBusy(true);
+    setLauncherError(null);
     try {
       const created = await api.createConnection(payload);
+      setConnColors((prev) => ({ ...prev, [created.id]: color }));
       await refreshConnections();
-      setSelectedId(created.id);
+      if (connectNow) {
+        await handleConnect(created.id);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setLauncherError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteConnection = async (id: string) => {
+    setBusy(true);
+    setLauncherError(null);
+    try {
+      await api.deleteConnection(id);
+      if (selectedId === id) {
+        setSelectedId(null);
+        setSchema(null);
+        setShowLauncher(true);
+      }
+      await refreshConnections();
+    } catch (err) {
+      setLauncherError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -113,13 +279,14 @@ export default function App() {
 
   const handleQuickDemo = async () => {
     setBusy(true);
-    setError(null);
+    setLauncherError(null);
     try {
       const demo = await api.createConnection({
         name: "Demo Playground",
         engine: "sqlite",
         file_path: ":memory:",
       });
+      setConnColors((prev) => ({ ...prev, [demo.id]: "amber" }));
       await api.connect(demo.id);
       await api.executeQuery(
         demo.id,
@@ -144,114 +311,117 @@ export default function App() {
       await refreshConnections();
       setSelectedId(demo.id);
       await loadSchema(demo.id);
-      const starter = "SELECT * FROM users;";
-      setQuery(starter);
-      await runQueryFor(demo.id, starter);
+      const usersRes = await api.executeQuery(demo.id, "SELECT * FROM users;", false);
+      const demoTab: WorkspaceTab = {
+        id: makeId(),
+        title: "users",
+        kind: "table",
+        tableName: "users",
+        subView: "data",
+        limit: 100,
+        result: usersRes,
+        resultView: "table",
+        error: null,
+      };
+      const sqlTab = makeSqlTab(
+        1,
+        "SELECT u.full_name, o.item, o.total\nFROM users u\nJOIN orders o ON o.user_id = u.id;"
+      );
+      setTabs([demoTab, sqlTab]);
+      setActiveTabId(demoTab.id);
+      setTabCounter(2);
+      setShowLauncher(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setLauncherError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.deleteConnection(id);
-      if (selectedId === id) {
-        setSelectedId(null);
-        setSchema(null);
-        setResult(null);
+  const handleOpenSqlTab = (query = "SELECT 1 AS status;", title?: string) => {
+    const next = makeSqlTab(tabCounter, query, title);
+    setTabCounter((c) => c + 1);
+    setTabs((prev) => [...prev, next]);
+    setActiveTabId(next.id);
+  };
+
+  const handleOpenTable = async (
+    tableName: string,
+    subView: "data" | "structure"
+  ) => {
+    if (!selectedConn || !selectedId) return;
+    const existing = tabs.find(
+      (t) => t.kind === "table" && t.tableName === tableName
+    );
+    if (existing) {
+      setActiveTabId(existing.id);
+      updateTab(existing.id, (t) =>
+        t.kind === "table" ? { ...t, subView } : t
+      );
+      if (subView === "data" && existing.result === null) {
+        const sql = buildTableQuery(
+          selectedConn.engine,
+          tableName,
+          existing.kind === "table" ? existing.limit : 100
+        );
+        await executeIntoTab(selectedId, existing.id, sql);
       }
-      await refreshConnections();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
+      return;
+    }
+
+    const newTab: WorkspaceTab = {
+      id: makeId(),
+      title: tableName,
+      kind: "table",
+      tableName,
+      subView,
+      limit: 100,
+      result: null,
+      resultView: selectedConn.engine === "mongo_db" ? "json" : "table",
+      error: null,
+    };
+    setTabs((prev) => [...prev, newTab]);
+    setActiveTabId(newTab.id);
+    if (subView === "data") {
+      await executeIntoTab(
+        selectedId,
+        newTab.id,
+        buildTableQuery(selectedConn.engine, tableName, 100)
+      );
     }
   };
 
-  const handleConnect = async (id: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.connect(id);
-      await refreshConnections();
-      setSelectedId(id);
-      await loadSchema(id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDisconnect = async (id: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.disconnect(id);
-      await refreshConnections();
-      if (selectedId === id) {
-        setSchema(null);
+  const handleCloseTab = (id: string) => {
+    setTabs((prev) => {
+      if (prev.length === 1) {
+        const replacement = makeSqlTab(tabCounter);
+        setTabCounter((c) => c + 1);
+        setActiveTabId(replacement.id);
+        return [replacement];
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSelect = async (id: string) => {
-    setSelectedId(id);
-    if (activeIds.has(id)) {
-      await loadSchema(id);
-    } else {
-      setSchema(null);
-    }
-  };
-
-  const handlePickTable = async (tableName: string, runNow = false) => {
-    const nextQuery =
-      selectedConn?.engine === "mongo_db"
-        ? JSON.stringify(
-            { collection: tableName, action: "find", limit: 100 },
-            null,
-            2
-          )
-        : `SELECT * FROM ${tableName} LIMIT 100;`;
-    setQuery(nextQuery);
-    if (selectedConn?.engine === "mongo_db") {
-      setView("json");
-    }
-    if (runNow && selectedId && activeIds.has(selectedId)) {
-      setBusy(true);
-      setError(null);
-      try {
-        await runQueryFor(selectedId, nextQuery);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusy(false);
+      const idx = prev.findIndex((t) => t.id === id);
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTabId === id) {
+        setActiveTabId(next[Math.max(0, idx - 1)].id);
       }
-    }
+      return next;
+    });
   };
 
-  const handleRunQuery = async () => {
-    if (!selectedId || !activeIds.has(selectedId) || !query.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await runQueryFor(selectedId, query);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+  const handleSaveQuery = (name: string) => {
+    if (!selectedConn || !activeTab || activeTab.kind !== "sql") return;
+    const item: SavedQuery = {
+      id: makeId(),
+      name,
+      query: activeTab.query,
+      engine: selectedConn.engine,
+      createdAt: new Date().toISOString(),
+    };
+    setSavedQueries((prev) => [item, ...prev]);
   };
 
   const handleCopy = async (format: "json" | "csv") => {
+    const result = activeTab?.result;
     if (!result || result.columns.length === 0) return;
     const text =
       format === "json"
@@ -271,237 +441,388 @@ export default function App() {
       setCopied(format);
       window.setTimeout(() => setCopied(null), 1500);
     } catch {
-      setError("Clipboard permission denied.");
+      // ignore clipboard errors
     }
   };
 
-  const activeMeta = selectedConn ? ENGINE_META[selectedConn.engine] : null;
+  const toggleTheme = () =>
+    setTheme((prev) => (prev === "light" ? "dark" : "light"));
+
+  if (showLauncher || !selectedConn || !isConnected) {
+    return (
+      <ConnectionLauncher
+        connections={connections}
+        activeIds={activeIds}
+        connColors={connColors}
+        theme={theme}
+        busy={busy}
+        error={launcherError}
+        onDismissError={() => setLauncherError(null)}
+        onToggleTheme={toggleTheme}
+        onQuickDemo={handleQuickDemo}
+        onConnect={handleConnect}
+        onDelete={handleDeleteConnection}
+        onSaveConnection={handleSaveConnection}
+        onReturnToWorkspace={
+          selectedConn && isConnected ? () => setShowLauncher(false) : undefined
+        }
+      />
+    );
+  }
+
+  const connColor = connColors[selectedConn.id] ?? "amber";
+  const colorStyle = CONN_COLOR_STYLES[connColor];
+  const engineMeta = ENGINE_META[selectedConn.engine];
+  const activeTableMeta =
+    activeTab?.kind === "table"
+      ? schema?.tables.find((t) => t.name === activeTab.tableName)
+      : undefined;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-800 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 shadow-xs transition-colors duration-200 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 via-sky-500 to-emerald-400 text-white shadow-sm">
-            <Database className="h-5 w-5" />
-          </div>
-          <div className="leading-tight">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-extrabold tracking-tight text-slate-800 dark:text-white">
-                OmniDB
-              </span>
-              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-                v2.0
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-400">
-              Friendly Universal Database Studio
-            </p>
-          </div>
-
-          {selectedConn && activeMeta && (
-            <div className="ml-3 hidden items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs md:flex dark:border-slate-700 dark:bg-slate-800/80">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  isConnected ? "bg-emerald-500" : "bg-slate-400"
-                }`}
-              />
-              <span className="font-semibold text-slate-700 dark:text-slate-200">
-                {selectedConn.name}
-              </span>
-              <span
-                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${activeMeta.badge}`}
-              >
-                {activeMeta.emoji} {activeMeta.label}
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleQuickDemo}
-            className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 to-orange-400 px-3.5 py-1.5 text-xs font-bold text-slate-900 shadow-sm transition hover:brightness-105 active:scale-95 disabled:opacity-50"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Demo SQLite
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              setTheme((prev) => (prev === "light" ? "dark" : "light"))
-            }
-            aria-label="Toggle color theme"
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-          >
-            {theme === "light" ? (
-              <>
-                <Sun className="h-3.5 w-3.5 text-amber-500" />
-                <span>Light</span>
-              </>
-            ) : (
-              <>
-                <Moon className="h-3.5 w-3.5 text-sky-300" />
-                <span>Dark</span>
-              </>
-            )}
-          </button>
-        </div>
-      </header>
-
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-50 text-zinc-800 dark:bg-zinc-950 dark:text-zinc-100">
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar
-          connections={connections}
-          activeIds={activeIds}
-          selectedId={selectedId}
+          connection={selectedConn}
+          color={connColor}
           schema={schema}
-          busy={busy}
-          modalOpen={modalOpen}
-          onSetModalOpen={setModalOpen}
-          onSelect={handleSelect}
-          onCreate={handleCreate}
-          onDelete={handleDelete}
-          onConnect={handleConnect}
-          onDisconnect={handleDisconnect}
-          onRefreshSchema={() => selectedId && loadSchema(selectedId)}
-          onPickTable={handlePickTable}
+          savedQueries={savedQueries}
+          history={history}
+          theme={theme}
+          piiBlur={piiBlur}
+          onToggleTheme={toggleTheme}
+          onTogglePiiBlur={() => setPiiBlur((prev) => !prev)}
+          onOpenConnections={() => setShowLauncher(true)}
+          onRefreshSchema={() => loadSchema(selectedConn.id)}
+          onOpenTable={handleOpenTable}
+          onOpenSavedQuery={(item) => handleOpenSqlTab(item.query, item.name)}
+          onDeleteSavedQuery={(id) =>
+            setSavedQueries((prev) => prev.filter((q) => q.id !== id))
+          }
+          onOpenHistoryQuery={(q) => handleOpenSqlTab(q)}
+          onClearHistory={() => setHistory([])}
         />
 
-        <main className="flex min-w-0 flex-1 flex-col">
-          <QueryEditor
-            query={query}
-            engine={selectedConn?.engine}
-            theme={theme}
-            canRun={isConnected && query.trim().length > 0}
-            busy={busy}
-            piiBlur={piiBlur}
-            lastResult={result}
-            onChange={setQuery}
-            onRun={handleRunQuery}
-            onTogglePiiBlur={() => setPiiBlur((prev) => !prev)}
-          />
+        <main className="flex min-w-0 flex-1 flex-col bg-white dark:bg-zinc-950">
+          {/* Beekeeper Multi-Tab Bar */}
+          <div className="flex h-10 shrink-0 items-center overflow-x-auto border-b border-zinc-200 bg-zinc-100 px-1 dark:border-zinc-800 dark:bg-zinc-900">
+            {tabs.map((tab) => {
+              const isActive = tab.id === activeTab?.id;
+              return (
+                <div
+                  key={tab.id}
+                  onClick={() => setActiveTabId(tab.id)}
+                  className={`group flex h-full shrink-0 cursor-pointer items-center gap-2 border-r border-zinc-200 px-3 text-xs transition dark:border-zinc-800 ${
+                    isActive
+                      ? "border-b-2 border-b-amber-500 bg-white font-semibold text-zinc-900 dark:bg-zinc-950 dark:text-white"
+                      : "border-b-2 border-b-transparent text-zinc-500 hover:bg-zinc-200/50 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  {tab.kind === "table" ? (
+                    <Table2 className="h-3.5 w-3.5 text-amber-500" />
+                  ) : (
+                    <FileCode2 className="h-3.5 w-3.5 text-sky-500" />
+                  )}
+                  <span className="max-w-36 truncate">{tab.title}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCloseTab(tab.id);
+                    }}
+                    aria-label={`Close ${tab.title}`}
+                    className="rounded p-0.5 text-zinc-400 opacity-60 hover:bg-zinc-200 hover:text-zinc-700 hover:opacity-100 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => handleOpenSqlTab("")}
+              title="New SQL tab"
+              className="mx-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
 
-          {error && (
+          {/* Active Tab Content */}
+          {activeTab?.kind === "sql" ? (
+            <QueryEditor
+              query={activeTab.query}
+              engine={selectedConn.engine}
+              theme={theme}
+              busy={busy}
+              piiBlur={piiBlur}
+              onChange={(val) =>
+                updateTab(activeTab.id, (t) =>
+                  t.kind === "sql" ? { ...t, query: val } : t
+                )
+              }
+              onRun={() => {
+                if (!activeTab.query.trim()) return;
+                executeIntoTab(selectedConn.id, activeTab.id, activeTab.query);
+              }}
+              onSaveQuery={handleSaveQuery}
+              onTogglePiiBlur={() => setPiiBlur((prev) => !prev)}
+            />
+          ) : activeTab?.kind === "table" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex items-center gap-1 rounded-md border border-zinc-200 bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-950">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateTab(activeTab.id, (t) =>
+                      t.kind === "table" ? { ...t, subView: "data" } : t
+                    )
+                  }
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
+                    activeTab.subView === "data"
+                      ? "bg-amber-500 text-zinc-950"
+                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <Table className="h-3 w-3" />
+                  Data
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateTab(activeTab.id, (t) =>
+                      t.kind === "table" ? { ...t, subView: "structure" } : t
+                    )
+                  }
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
+                    activeTab.subView === "structure"
+                      ? "bg-amber-500 text-zinc-950"
+                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <Columns3 className="h-3 w-3" />
+                  Structure
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px]">
+                {activeTab.subView === "data" && (
+                  <label className="flex items-center gap-1 text-zinc-500 dark:text-zinc-400">
+                    Limit
+                    <select
+                      value={activeTab.limit}
+                      onChange={(e) => {
+                        const nextLimit = Number(e.target.value);
+                        updateTab(activeTab.id, (t) =>
+                          t.kind === "table" ? { ...t, limit: nextLimit } : t
+                        );
+                        executeIntoTab(
+                          selectedConn.id,
+                          activeTab.id,
+                          buildTableQuery(
+                            selectedConn.engine,
+                            activeTab.tableName,
+                            nextLimit
+                          )
+                        );
+                      }}
+                      className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[11px] text-zinc-700 outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                    >
+                      <option value={100}>100</option>
+                      <option value={500}>500</option>
+                      <option value={1000}>1000</option>
+                    </select>
+                  </label>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    loadSchema(selectedConn.id);
+                    if (activeTab.subView === "data") {
+                      executeIntoTab(
+                        selectedConn.id,
+                        activeTab.id,
+                        buildTableQuery(
+                          selectedConn.engine,
+                          activeTab.tableName,
+                          activeTab.limit
+                        )
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 py-1 font-semibold text-zinc-600 hover:border-amber-400 hover:text-amber-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleOpenSqlTab(
+                      buildTableQuery(
+                        selectedConn.engine,
+                        activeTab.tableName,
+                        activeTab.limit
+                      ),
+                      `${activeTab.tableName}.sql`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 py-1 font-semibold text-zinc-600 hover:border-amber-400 hover:text-amber-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                >
+                  <FileCode2 className="h-3 w-3" />
+                  Open in SQL
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {activeTab?.error && (
             <div className="flex items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-200">
-              <span className="truncate font-medium">{error}</span>
+              <span className="truncate font-medium">{activeTab.error}</span>
               <button
                 type="button"
-                onClick={() => setError(null)}
-                className="rounded-full p-0.5 hover:bg-rose-200/60 dark:hover:bg-rose-900"
+                onClick={() =>
+                  updateTab(activeTab.id, (t) => ({ ...t, error: null }))
+                }
+                className="rounded p-0.5 hover:bg-rose-200/60 dark:hover:bg-rose-900"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-4 py-2 dark:border-slate-800 dark:bg-slate-900/60">
-            <div className="flex items-center gap-1 rounded-full border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-950">
-              <button
-                type="button"
-                onClick={() => setView("table")}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
-                  view === "table"
-                    ? "bg-indigo-500 text-white shadow-xs"
-                    : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-                }`}
-              >
-                <Table className="h-3.5 w-3.5" />
-                Table
-              </button>
-              <button
-                type="button"
-                onClick={() => setView("json")}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
-                  view === "json"
-                    ? "bg-indigo-500 text-white shadow-xs"
-                    : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-                }`}
-              >
-                <Braces className="h-3.5 w-3.5" />
-                JSON Tree
-              </button>
-            </div>
-
-            {result && result.columns.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleCopy("csv")}
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
-                >
-                  {copied === "csv" ? (
-                    <Check className="h-3 w-3 text-emerald-500" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copied === "csv" ? "Copied!" : "Copy CSV"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCopy("json")}
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
-                >
-                  {copied === "json" ? (
-                    <Check className="h-3 w-3 text-emerald-500" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copied === "json" ? "Copied!" : "Copy JSON"}
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="min-h-0 flex-1 bg-slate-50 dark:bg-slate-950">
-            {!result ? (
-              <div className="flex h-full items-center justify-center p-6">
-                <div className="max-w-lg rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900/70">
-                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 via-indigo-500 to-emerald-400 text-2xl text-white shadow-md">
-                    ✨
-                  </div>
-                  <h2 className="mt-4 text-lg font-extrabold text-slate-800 dark:text-white">
-                    {isConnected
-                      ? "Ready to run your query!"
-                      : "Welcome to OmniDB!"}
-                  </h2>
-                  <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-                    {isConnected
-                      ? "Write SQL or click any table's play button in the sidebar to see live rows."
-                      : "Connect your favorite database or launch an instant SQLite playground with sample data."}
-                  </p>
-                  {!isConnected && (
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleQuickDemo}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 to-orange-400 px-5 py-2 text-xs font-bold text-slate-900 shadow-sm transition hover:brightness-105 active:scale-95"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        Try Demo SQLite
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500 px-5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-600 active:scale-95"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        New Connection
-                      </button>
-                    </div>
+          {/* Result Toolbar (hidden in table Structure mode) */}
+          {activeTab &&
+            !(activeTab.kind === "table" && activeTab.subView === "structure") && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50/70 px-3 py-1 dark:border-zinc-800 dark:bg-zinc-900/50">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateTab(activeTab.id, (t) => ({
+                        ...t,
+                        resultView: "table",
+                      }))
+                    }
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      activeTab.resultView === "table"
+                        ? "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-white"
+                        : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                    }`}
+                  >
+                    <Table className="h-3 w-3" />
+                    Table
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateTab(activeTab.id, (t) => ({
+                        ...t,
+                        resultView: "json",
+                      }))
+                    }
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      activeTab.resultView === "json"
+                        ? "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-white"
+                        : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                    }`}
+                  >
+                    <Braces className="h-3 w-3" />
+                    JSON
+                  </button>
+                  {activeTab.result && (
+                    <span className="ml-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {activeTab.result.rows.length} rows ·{" "}
+                      {activeTab.result.execution_time_ms} ms
+                    </span>
                   )}
                 </div>
+
+                {activeTab.result && activeTab.result.columns.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy("csv")}
+                      className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-600 hover:border-amber-400 hover:text-amber-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                    >
+                      {copied === "csv" ? (
+                        <Check className="h-3 w-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      {copied === "csv" ? "Copied" : "CSV"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy("json")}
+                      className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-600 hover:border-amber-400 hover:text-amber-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                    >
+                      {copied === "json" ? (
+                        <Check className="h-3 w-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      {copied === "json" ? "Copied" : "JSON"}
+                    </button>
+                  </div>
+                )}
               </div>
-            ) : view === "table" ? (
-              <DataTable result={result} piiBlur={piiBlur} />
+            )}
+
+          {/* Result / Structure Body */}
+          <div className="min-h-0 flex-1 bg-white dark:bg-zinc-950">
+            {activeTab?.kind === "table" && activeTab.subView === "structure" ? (
+              <TableStructureView table={activeTableMeta} />
+            ) : !activeTab?.result ? (
+              <div className="flex h-full items-center justify-center p-6 text-xs text-zinc-400">
+                {busy
+                  ? "Running query..."
+                  : "Press Run (Ctrl+Enter) to view results."}
+              </div>
+            ) : activeTab.resultView === "table" ? (
+              <DataTable result={activeTab.result} piiBlur={piiBlur} />
             ) : (
-              <JsonTree result={result} piiBlur={piiBlur} />
+              <JsonTree result={activeTab.result} piiBlur={piiBlur} />
             )}
           </div>
         </main>
       </div>
+
+      {/* Beekeeper Bottom Status Bar */}
+      <footer className="flex h-7 shrink-0 items-center justify-between border-t border-zinc-200 bg-zinc-100 px-3 text-[11px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-800 dark:text-zinc-200">
+            <span className={`h-2 w-2 rounded-full ${colorStyle.dot}`} />
+            {selectedConn.name}
+          </span>
+          <span>
+            {engineMeta.emoji} {engineMeta.label}
+          </span>
+          {activeTab?.result && (
+            <span className="hidden text-zinc-500 sm:inline">
+              {activeTab.result.rows.length} rows ·{" "}
+              {activeTab.result.affected_rows} affected ·{" "}
+              {activeTab.result.execution_time_ms} ms
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3">
+          {piiBlur && (
+            <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-300">
+              <ShieldCheck className="h-3 w-3" />
+              PII Shield ON
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowLauncher(true)}
+            className="font-semibold text-zinc-600 hover:text-amber-600 dark:text-zinc-300 dark:hover:text-amber-400"
+          >
+            Connections
+          </button>
+        </div>
+      </footer>
     </div>
   );
 }

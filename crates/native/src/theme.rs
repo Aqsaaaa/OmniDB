@@ -25,6 +25,7 @@ pub struct Palette {
     pub card_bg: Color32,
     pub card_stroke: Color32,
     pub primary: Color32,
+    pub primary_text: Color32,
     pub success: Color32,
     pub warning: Color32,
     pub danger: Color32,
@@ -35,26 +36,28 @@ pub struct Palette {
 pub fn palette(mode: ThemeMode) -> Palette {
     match mode {
         ThemeMode::Light => Palette {
-            panel_bg: Color32::from_rgb(248, 250, 252),
+            panel_bg: Color32::from_rgb(250, 250, 250),
             card_bg: Color32::WHITE,
-            card_stroke: Color32::from_rgb(226, 232, 240),
-            primary: Color32::from_rgb(79, 70, 229),
+            card_stroke: Color32::from_rgb(228, 228, 231),
+            primary: Color32::from_rgb(245, 158, 11),
+            primary_text: Color32::from_rgb(24, 24, 27),
             success: Color32::from_rgb(16, 185, 129),
-            warning: Color32::from_rgb(245, 158, 11),
+            warning: Color32::from_rgb(217, 119, 6),
             danger: Color32::from_rgb(225, 29, 72),
-            muted: Color32::from_rgb(100, 116, 139),
-            accent_bg: Color32::from_rgb(238, 242, 255),
+            muted: Color32::from_rgb(113, 113, 122),
+            accent_bg: Color32::from_rgb(254, 243, 199),
         },
         ThemeMode::Dark => Palette {
-            panel_bg: Color32::from_rgb(15, 23, 42),
-            card_bg: Color32::from_rgb(23, 33, 54),
-            card_stroke: Color32::from_rgb(51, 65, 85),
-            primary: Color32::from_rgb(99, 102, 241),
+            panel_bg: Color32::from_rgb(24, 24, 27),
+            card_bg: Color32::from_rgb(39, 39, 42),
+            card_stroke: Color32::from_rgb(63, 63, 70),
+            primary: Color32::from_rgb(251, 191, 36),
+            primary_text: Color32::from_rgb(24, 24, 27),
             success: Color32::from_rgb(52, 211, 153),
             warning: Color32::from_rgb(251, 191, 36),
             danger: Color32::from_rgb(251, 113, 133),
-            muted: Color32::from_rgb(148, 163, 184),
-            accent_bg: Color32::from_rgb(30, 41, 72),
+            muted: Color32::from_rgb(161, 161, 170),
+            accent_bg: Color32::from_rgb(69, 53, 21),
         },
     }
 }
@@ -85,24 +88,24 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.panel_fill = p.panel_bg;
     visuals.window_fill = p.card_bg;
     visuals.extreme_bg_color = if mode.is_dark() {
-        Color32::from_rgb(9, 14, 26)
+        Color32::from_rgb(9, 9, 11)
     } else {
         Color32::WHITE
     };
     visuals.faint_bg_color = if mode.is_dark() {
-        Color32::from_rgb(24, 34, 54)
+        Color32::from_rgb(32, 32, 36)
     } else {
-        Color32::from_rgb(241, 245, 249)
+        Color32::from_rgb(244, 244, 245)
     };
     visuals.selection.bg_fill = p.primary;
-    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.selection.stroke = Stroke::new(1.0_f32, p.primary_text);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.card_stroke);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
-    visuals.widgets.open.corner_radius = CornerRadius::same(8);
-    visuals.window_corner_radius = CornerRadius::same(14);
-    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.open.corner_radius = CornerRadius::same(6);
+    visuals.window_corner_radius = CornerRadius::same(12);
+    visuals.menu_corner_radius = CornerRadius::same(8);
 
     ctx.set_visuals(visuals);
 }

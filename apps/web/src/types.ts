@@ -72,3 +72,51 @@ export interface ManagedServiceInfo {
   data_dir?: string | null;
 }
 
+export type ConnectionColor =
+  | "amber"
+  | "emerald"
+  | "sky"
+  | "indigo"
+  | "rose"
+  | "violet";
+
+export type ResultViewMode = "table" | "json";
+
+export type WorkspaceTab =
+  | {
+      id: string;
+      title: string;
+      kind: "sql";
+      query: string;
+      result: QueryResult | null;
+      resultView: ResultViewMode;
+      error: string | null;
+    }
+  | {
+      id: string;
+      title: string;
+      kind: "table";
+      tableName: string;
+      subView: "data" | "structure";
+      limit: number;
+      result: QueryResult | null;
+      resultView: ResultViewMode;
+      error: string | null;
+    };
+
+export interface SavedQuery {
+  id: string;
+  name: string;
+  query: string;
+  engine: DatabaseEngine;
+  createdAt: string;
+}
+
+export interface QueryHistoryItem {
+  id: string;
+  query: string;
+  executedAt: string;
+  durationMs: number;
+  rowCount: number;
+  error?: string;
+}
