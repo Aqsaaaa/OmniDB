@@ -2,6 +2,7 @@
 
 pub mod drivers;
 pub mod error;
+pub mod manager;
 pub mod security;
 pub mod state;
 
