@@ -1,3 +1,5 @@
+pub mod mysql;
+pub mod postgres;
 pub mod sqlite;
 
 use std::sync::Arc;
@@ -111,6 +113,10 @@ pub trait DatabaseDriver: Send + Sync {
 pub async fn connect_driver(config: &ConnectionConfig) -> Result<Arc<dyn DatabaseDriver>> {
     match config.engine {
         DatabaseEngine::Sqlite => Ok(Arc::new(sqlite::SqliteDriver::connect(config).await?)),
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
+            Ok(Arc::new(mysql::MySqlDriver::connect(config).await?))
+        }
+        DatabaseEngine::Postgres => Ok(Arc::new(postgres::PostgresDriver::connect(config).await?)),
         other => Err(OmniError::UnsupportedEngine(other.to_string())),
     }
 }

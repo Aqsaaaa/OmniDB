@@ -1,0 +1,298 @@
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
+use sqlx::{Column, PgPool, Row, TypeInfo, ValueRef};
+
+use crate::drivers::{
+    ColumnInfo, ConnectionConfig, DatabaseDriver, DatabaseEngine, QueryResult, SchemaInfo,
+    TableInfo,
+};
+use crate::error::{OmniError, Result};
+use crate::security::pii::detect_pii_columns;
+
+pub struct PostgresDriver {
+    pool: PgPool,
+    database: Option<String>,
+}
+
+impl PostgresDriver {
+    pub async fn connect(config: &ConnectionConfig) -> Result<Self> {
+        let opts = if let Some(uri) = config.uri.as_deref().filter(|s| !s.trim().is_empty()) {
+            PgConnectOptions::from_str(uri.trim())
+                .map_err(|e| OmniError::Connection(e.to_string()))?
+        } else {
+            let mut opts = PgConnectOptions::new()
+                .host(config.host.as_deref().unwrap_or("127.0.0.1"))
+                .port(config.port.unwrap_or(5432))
+                .username(config.username.as_deref().unwrap_or("postgres"));
+            if let Some(pw) = config.password.as_deref() {
+                opts = opts.password(pw);
+            }
+            if let Some(db) = config.database.as_deref().filter(|s| !s.trim().is_empty()) {
+                opts = opts.database(db.trim());
+            }
+            opts
+        };
+
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(opts)
+            .await
+            .map_err(|e| OmniError::Connection(e.to_string()))?;
+
+        Ok(Self {
+            pool,
+            database: config.database.clone(),
+        })
+    }
+}
+
+fn is_row_returning_pg(query: &str) -> bool {
+    let upper = query.trim_start().to_ascii_uppercase();
+    upper.starts_with("SELECT")
+        || upper.starts_with("SHOW")
+        || upper.starts_with("EXPLAIN")
+        || upper.starts_with("WITH")
+        || upper.starts_with("VALUES")
+        || upper.contains(" RETURNING ")
+        || upper.ends_with(" RETURNING *")
+}
+
+fn decode_cell(row: &PgRow, idx: usize) -> Value {
+    let raw = match row.try_get_raw(idx) {
+        Ok(val) => val,
+        Err(_) => return Value::Null,
+    };
+    if raw.is_null() {
+        return Value::Null;
+    }
+    let type_name = raw.type_info().name().to_ascii_uppercase();
+    match type_name.as_str() {
+        "BOOL" => row
+            .try_get::<bool, _>(idx)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "INT2" => row
+            .try_get::<i16, _>(idx)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "INT4" => row
+            .try_get::<i32, _>(idx)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "INT8" => row
+            .try_get::<i64, _>(idx)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "FLOAT4" => row
+            .try_get::<f32, _>(idx)
+            .ok()
+            .and_then(|v| serde_json::Number::from_f64(v as f64))
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        "FLOAT8" => row
+            .try_get::<f64, _>(idx)
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        "JSON" | "JSONB" => row.try_get::<Value, _>(idx).unwrap_or(Value::Null),
+        "BYTEA" => row
+            .try_get::<Vec<u8>, _>(idx)
+            .map(|bytes| {
+                let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                Value::String(format!("0x{hex}"))
+            })
+            .unwrap_or(Value::Null),
+        _ => {
+            if let Ok(s) = row.try_get::<String, _>(idx) {
+                Value::String(s)
+            } else if let Ok(v) = row.try_get::<Value, _>(idx) {
+                v
+            } else if let Ok(i) = row.try_get::<i64, _>(idx) {
+                Value::from(i)
+            } else if let Ok(f) = row.try_get::<f64, _>(idx) {
+                serde_json::Number::from_f64(f)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            } else if let Ok(b) = row.try_get::<bool, _>(idx) {
+                Value::from(b)
+            } else {
+                Value::Null
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl DatabaseDriver for PostgresDriver {
+    fn engine(&self) -> DatabaseEngine {
+        DatabaseEngine::Postgres
+    }
+
+    async fn ping(&self) -> Result<()> {
+        sqlx::query("SELECT 1")
+            .execute(&self.pool)
+            .await
+            .map_err(|e| OmniError::Connection(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn execute_query(&self, query: &str) -> Result<QueryResult> {
+        let start = Instant::now();
+        if is_row_returning_pg(query) {
+            let rows = sqlx::query(query)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| OmniError::Query(e.to_string()))?;
+
+            let columns: Vec<String> = rows
+                .first()
+                .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
+                .unwrap_or_default();
+            let pii_columns = detect_pii_columns(&columns);
+            let data_rows: Vec<Vec<Value>> = rows
+                .iter()
+                .map(|row| (0..columns.len()).map(|i| decode_cell(row, i)).collect())
+                .collect();
+
+            Ok(QueryResult {
+                columns,
+                rows: data_rows,
+                affected_rows: 0,
+                execution_time_ms: start.elapsed().as_millis() as u64,
+                pii_columns,
+            })
+        } else {
+            let res = sqlx::query(query)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| OmniError::Query(e.to_string()))?;
+            Ok(QueryResult::empty(
+                res.rows_affected(),
+                start.elapsed().as_millis() as u64,
+            ))
+        }
+    }
+
+    async fn list_schema(&self) -> Result<SchemaInfo> {
+        let table_rows = sqlx::query(
+            "SELECT table_schema, table_name, table_type \
+             FROM information_schema.tables \
+             WHERE table_schema NOT IN ('pg_catalog', 'information_schema') \
+             ORDER BY table_schema, table_name",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| OmniError::Query(e.to_string()))?;
+
+        let col_rows = sqlx::query(
+            "SELECT table_schema, table_name, column_name, data_type, is_nullable \
+             FROM information_schema.columns \
+             WHERE table_schema NOT IN ('pg_catalog', 'information_schema') \
+             ORDER BY table_schema, table_name, ordinal_position",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| OmniError::Query(e.to_string()))?;
+
+        let pk_rows = sqlx::query(
+            "SELECT tc.table_schema, tc.table_name, kcu.column_name \
+             FROM information_schema.table_constraints tc \
+             JOIN information_schema.key_column_usage kcu \
+               ON tc.constraint_name = kcu.constraint_name \
+              AND tc.table_schema = kcu.table_schema \
+             WHERE tc.constraint_type = 'PRIMARY KEY'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        let fk_rows = sqlx::query(
+            "SELECT tc.table_schema, tc.table_name, kcu.column_name, \
+                    ccu.table_name AS foreign_table_name, ccu.column_name AS foreign_column_name \
+             FROM information_schema.table_constraints tc \
+             JOIN information_schema.key_column_usage kcu \
+               ON tc.constraint_name = kcu.constraint_name \
+              AND tc.table_schema = kcu.table_schema \
+             JOIN information_schema.constraint_column_usage ccu \
+               ON ccu.constraint_name = tc.constraint_name \
+              AND ccu.table_schema = tc.table_schema \
+             WHERE tc.constraint_type = 'FOREIGN KEY'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        let mut pk_set: HashMap<(String, String, String), bool> = HashMap::new();
+        for r in pk_rows {
+            let s: String = r.get("table_schema");
+            let t: String = r.get("table_name");
+            let c: String = r.get("column_name");
+            pk_set.insert((s, t, c), true);
+        }
+
+        let mut fk_map: HashMap<(String, String, String), (String, String)> = HashMap::new();
+        for r in fk_rows {
+            let s: String = r.get("table_schema");
+            let t: String = r.get("table_name");
+            let c: String = r.get("column_name");
+            let ft: String = r.get("foreign_table_name");
+            let fc: String = r.get("foreign_column_name");
+            fk_map.insert((s, t, c), (ft, fc));
+        }
+
+        let mut cols_by_table: HashMap<(String, String), Vec<ColumnInfo>> = HashMap::new();
+        for c in col_rows {
+            let s: String = c.get("table_schema");
+            let t: String = c.get("table_name");
+            let col_name: String = c.get("column_name");
+            let data_type: String = c.get("data_type");
+            let nullable: String = c.get("is_nullable");
+            let key = (s.clone(), t.clone(), col_name.clone());
+            let fk = fk_map.get(&key);
+
+            cols_by_table.entry((s, t)).or_default().push(ColumnInfo {
+                name: col_name,
+                data_type,
+                nullable: nullable.eq_ignore_ascii_case("YES"),
+                is_primary_key: pk_set.contains_key(&key),
+                foreign_key_table: fk.map(|f| f.0.clone()),
+                foreign_key_column: fk.map(|f| f.1.clone()),
+            });
+        }
+
+        let tables = table_rows
+            .into_iter()
+            .map(|t| {
+                let schema: String = t.get("table_schema");
+                let name: String = t.get("table_name");
+                let kind: String = t.get("table_type");
+                let columns = cols_by_table
+                    .remove(&(schema.clone(), name.clone()))
+                    .unwrap_or_default();
+                TableInfo {
+                    schema: Some(schema),
+                    name,
+                    kind: kind.to_ascii_lowercase(),
+                    columns,
+                }
+            })
+            .collect();
+
+        Ok(SchemaInfo {
+            database: self.database.clone(),
+            tables,
+        })
+    }
+
+    async fn close(&self) -> Result<()> {
+        self.pool.close().await;
+        Ok(())
+    }
+}
+

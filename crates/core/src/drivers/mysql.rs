@@ -1,0 +1,256 @@
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow};
+use sqlx::{Column, MySqlPool, Row, TypeInfo, ValueRef};
+
+use crate::drivers::{
+    ColumnInfo, ConnectionConfig, DatabaseDriver, DatabaseEngine, QueryResult, SchemaInfo,
+    TableInfo,
+};
+use crate::error::{OmniError, Result};
+use crate::security::pii::detect_pii_columns;
+
+pub struct MySqlDriver {
+    pool: MySqlPool,
+    engine: DatabaseEngine,
+    database: Option<String>,
+}
+
+impl MySqlDriver {
+    pub async fn connect(config: &ConnectionConfig) -> Result<Self> {
+        let opts = if let Some(uri) = config.uri.as_deref().filter(|s| !s.trim().is_empty()) {
+            MySqlConnectOptions::from_str(uri.trim())
+                .map_err(|e| OmniError::Connection(e.to_string()))?
+        } else {
+            let mut opts = MySqlConnectOptions::new()
+                .host(config.host.as_deref().unwrap_or("127.0.0.1"))
+                .port(config.port.unwrap_or(3306))
+                .username(config.username.as_deref().unwrap_or("root"));
+            if let Some(pw) = config.password.as_deref() {
+                opts = opts.password(pw);
+            }
+            if let Some(db) = config.database.as_deref().filter(|s| !s.trim().is_empty()) {
+                opts = opts.database(db.trim());
+            }
+            opts
+        };
+
+        let pool = MySqlPoolOptions::new()
+            .max_connections(5)
+            .connect_with(opts)
+            .await
+            .map_err(|e| OmniError::Connection(e.to_string()))?;
+
+        Ok(Self {
+            pool,
+            engine: config.engine,
+            database: config.database.clone(),
+        })
+    }
+}
+
+fn is_row_returning_mysql(query: &str) -> bool {
+    let upper = query.trim_start().to_ascii_uppercase();
+    upper.starts_with("SELECT")
+        || upper.starts_with("SHOW")
+        || upper.starts_with("DESCRIBE")
+        || upper.starts_with("DESC ")
+        || upper.starts_with("EXPLAIN")
+        || upper.starts_with("WITH")
+}
+
+fn decode_cell(row: &MySqlRow, idx: usize) -> Value {
+    let raw = match row.try_get_raw(idx) {
+        Ok(val) => val,
+        Err(_) => return Value::Null,
+    };
+    if raw.is_null() {
+        return Value::Null;
+    }
+    let type_name = raw.type_info().name().to_ascii_uppercase();
+    match type_name.as_str() {
+        "BOOLEAN" | "BOOL" => row
+            .try_get::<bool, _>(idx)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" => row
+            .try_get::<i64, _>(idx)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED" | "INT UNSIGNED"
+        | "BIGINT UNSIGNED" => row
+            .try_get::<u64, _>(idx)
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "FLOAT" | "DOUBLE" => row
+            .try_get::<f64, _>(idx)
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        "JSON" => row
+            .try_get::<Value, _>(idx)
+            .unwrap_or(Value::Null),
+        "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB" => row
+            .try_get::<Vec<u8>, _>(idx)
+            .map(|bytes| {
+                let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                Value::String(format!("0x{hex}"))
+            })
+            .unwrap_or(Value::Null),
+        _ => {
+            if let Ok(s) = row.try_get::<String, _>(idx) {
+                Value::String(s)
+            } else if let Ok(i) = row.try_get::<i64, _>(idx) {
+                Value::from(i)
+            } else if let Ok(f) = row.try_get::<f64, _>(idx) {
+                serde_json::Number::from_f64(f)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            } else if let Ok(b) = row.try_get::<bool, _>(idx) {
+                Value::from(b)
+            } else {
+                Value::Null
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl DatabaseDriver for MySqlDriver {
+    fn engine(&self) -> DatabaseEngine {
+        self.engine
+    }
+
+    async fn ping(&self) -> Result<()> {
+        sqlx::query("SELECT 1")
+            .execute(&self.pool)
+            .await
+            .map_err(|e| OmniError::Connection(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn execute_query(&self, query: &str) -> Result<QueryResult> {
+        let start = Instant::now();
+        if is_row_returning_mysql(query) {
+            let rows = sqlx::query(query)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| OmniError::Query(e.to_string()))?;
+
+            let columns: Vec<String> = rows
+                .first()
+                .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
+                .unwrap_or_default();
+            let pii_columns = detect_pii_columns(&columns);
+            let data_rows: Vec<Vec<Value>> = rows
+                .iter()
+                .map(|row| (0..columns.len()).map(|i| decode_cell(row, i)).collect())
+                .collect();
+
+            Ok(QueryResult {
+                columns,
+                rows: data_rows,
+                affected_rows: 0,
+                execution_time_ms: start.elapsed().as_millis() as u64,
+                pii_columns,
+            })
+        } else {
+            let res = sqlx::query(query)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| OmniError::Query(e.to_string()))?;
+            Ok(QueryResult::empty(
+                res.rows_affected(),
+                start.elapsed().as_millis() as u64,
+            ))
+        }
+    }
+
+    async fn list_schema(&self) -> Result<SchemaInfo> {
+        let table_rows = sqlx::query(
+            "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| OmniError::Query(e.to_string()))?;
+
+        let col_rows = sqlx::query(
+            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY \
+             FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = DATABASE() \
+             ORDER BY TABLE_NAME, ORDINAL_POSITION",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| OmniError::Query(e.to_string()))?;
+
+        let fk_rows = sqlx::query(
+            "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
+             FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        let mut fk_map: HashMap<(String, String), (String, String)> = HashMap::new();
+        for fk in fk_rows {
+            let t: String = fk.get("TABLE_NAME");
+            let c: String = fk.get("COLUMN_NAME");
+            let rt: String = fk.get("REFERENCED_TABLE_NAME");
+            let rc: String = fk.get("REFERENCED_COLUMN_NAME");
+            fk_map.insert((t, c), (rt, rc));
+        }
+
+        let mut cols_by_table: HashMap<String, Vec<ColumnInfo>> = HashMap::new();
+        for c in col_rows {
+            let t_name: String = c.get("TABLE_NAME");
+            let col_name: String = c.get("COLUMN_NAME");
+            let data_type: String = c.get("DATA_TYPE");
+            let nullable: String = c.get("IS_NULLABLE");
+            let key: String = c.get("COLUMN_KEY");
+            let fk = fk_map.get(&(t_name.clone(), col_name.clone()));
+
+            cols_by_table.entry(t_name).or_default().push(ColumnInfo {
+                name: col_name,
+                data_type,
+                nullable: nullable.eq_ignore_ascii_case("YES"),
+                is_primary_key: key.eq_ignore_ascii_case("PRI"),
+                foreign_key_table: fk.map(|f| f.0.clone()),
+                foreign_key_column: fk.map(|f| f.1.clone()),
+            });
+        }
+
+        let tables = table_rows
+            .into_iter()
+            .map(|t| {
+                let name: String = t.get("TABLE_NAME");
+                let kind: String = t.get("TABLE_TYPE");
+                let columns = cols_by_table.remove(&name).unwrap_or_default();
+                TableInfo {
+                    schema: self.database.clone(),
+                    name,
+                    kind: kind.to_ascii_lowercase(),
+                    columns,
+                }
+            })
+            .collect();
+
+        Ok(SchemaInfo {
+            database: self.database.clone(),
+            tables,
+        })
+    }
+
+    async fn close(&self) -> Result<()> {
+        self.pool.close().await;
+        Ok(())
+    }
+}
+
