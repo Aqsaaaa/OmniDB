@@ -157,7 +157,7 @@ export function Sidebar({
         <div className="flex flex-col items-center gap-6">
           <div
             className="flex h-10 w-10 items-center justify-center rounded-md bg-omni-primary font-headline text-[15px] font-bold text-omni-on-primary"
-            title="OmniDB v2.0"
+            title="OmniDB v1.0"
           >
             OD
           </div>

@@ -1,4 +1,4 @@
-# OmniDB v2.0
+# OmniDB v1.0
 
 A high-performance, universal database client and zero-`sudo` localhost engine manager powered by a **shared Rust core** (`omnidb-core`) driving two frontends:
 
@@ -149,10 +149,6 @@ Typography uses `Space Grotesk` (headings), `Geist` (UI copy), and `Space Mono` 
    | --- | --- |
    | ![ERD & SQL Maker WebGUI](docs/screenshots/web-erd-sql-maker.png) | ![ERD & SQL Maker Native](docs/screenshots/native-erd-sql-maker.png) |
 
-   - Sample diagram exported directly by OmniDB's ERD renderer:
-
-   ![OmniDB Exported ERD](omnidb-erd.svg)
-
 4. **Cross-Engine Migrator & Schema Diff**
    - Workspace shell for MySQL/MariaDB → PostgreSQL dialect conversion previews, ordered export pipeline view, and local-to-remote schema diff output. *(Full automated AST translation and live remote diff execution are planned for Phase 3.)*
 
@@ -242,7 +238,8 @@ OmniDB/
 │   └── native/                   # Pure Rust egui / eframe desktop client
 ├── docs/
 │   └── screenshots/              # UI showcase previews (WebGUI, Native, Modals)
-└── omnidb-erd.svg                # Sample SVG exported from OmniDB's ERD canvas
+├── packaging/                    # Linux (.deb/.rpm/.tar.gz), Windows (Inno), macOS (Info.plist)
+└── .github/workflows/            # CI check & multi-platform release installer CD
 ```
 
 ---
@@ -271,6 +268,25 @@ OmniDB/
 | `POST` | `/api/workspace/scan` | Scan a project directory's `.env` file |
 | `POST` | `/api/workspace/activate` | Sleep other local services and boot the project's DB |
 | `GET` | `/api/ws` | WebSocket endpoint for `ping` and live queries |
+
+---
+
+## Installers & CI/CD Releases
+
+Automated GitHub Actions workflows live in `.github/workflows/`:
+
+- **`ci.yml`**: Runs on pushes and pull requests to `main` — builds `apps/web`, runs `cargo check --workspace`, and executes `cargo test -p omnidb-core`.
+- **`release.yml`**: Triggers on version tags (e.g. `v1.0.0`) or manual `workflow_dispatch`, builds release binaries for all platforms, packages installers, generates `SHA256SUMS.txt`, and publishes a GitHub Release:
+  - **Linux (`x86_64`)**: `.deb`, `.rpm`, and portable `.tar.gz` (with `install.sh` + `.desktop` entry)
+  - **Windows (`x86_64`)**: Inno Setup installer (`-setup.exe`, non-admin per-user default) and portable `.zip`
+  - **macOS (`arm64`)**: `OmniDB.app` packaged as `.dmg` and portable `.tar.gz`
+
+To publish the `v1.0.0` release:
+
+```bash
+git tag v1.0.0
+git push origin main v1.0.0
+```
 
 ---
 

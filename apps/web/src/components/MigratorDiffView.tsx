@@ -40,7 +40,7 @@ export function MigratorDiffView({ t, onOpenInEditor }: MigratorDiffViewProps) {
 
   const handleExportOrdered = () => {
     const content = [
-      "-- OmniDB v2.0 Ordered Migration (MySQL/MariaDB -> PostgreSQL/pgAdmin)",
+      "-- OmniDB v1.0 Ordered Migration (MySQL/MariaDB -> PostgreSQL/pgAdmin)",
       "-- 1. CREATE TABLE (DDL)",
       translateMysqlToPostgres(mysqlSql),
       "",

@@ -15,14 +15,14 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([920.0, 600.0])
-            .with_title("omnidb-native v2.0"),
+            .with_title("omnidb-native v1.0"),
         ..Default::default()
     };
 
     let state_for_app = state.clone();
     let handle = runtime.handle().clone();
     eframe::run_native(
-        "omnidb-native v2.0",
+        "omnidb-native v1.0",
         options,
         Box::new(move |cc| Ok(Box::new(OmniDbApp::new(cc, state_for_app, handle)))),
     )?;

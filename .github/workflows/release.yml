@@ -1,0 +1,218 @@
+name: Release Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading 'v')"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${VERSION}" >> "${GITHUB_OUTPUT}"
+
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Build WebGUI
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload WebGUI dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+
+  build-linux:
+    needs: [resolve-version, build-web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download WebGUI dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+
+      - name: Install Linux build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            pkg-config \
+            dpkg-dev \
+            rpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p omnidb-native -p omnidb-server
+
+      - name: Build .deb, .rpm, and .tar.gz installers
+        run: bash packaging/linux/build-linux-packages.sh "${{ needs.resolve-version.outputs.version }}" dist/linux
+
+      - name: Upload Linux installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-linux
+          path: dist/linux/*
+
+  build-windows:
+    needs: [resolve-version, build-web]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download WebGUI dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p omnidb-native -p omnidb-server
+
+      - name: Build Inno Setup installer and portable zip
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.resolve-version.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
+
+          $stage = "dist/omnidb-v$ver-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/omnidb-native.exe $stage/
+          Copy-Item target/release/omnidb-server.exe $stage/
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/windows/omnidb-v$ver-windows-x86_64.zip" -Force
+
+          choco install innosetup --no-progress -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=$ver" packaging/windows/omnidb.iss
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-windows
+          path: dist/windows/*
+
+  build-macos:
+    needs: [resolve-version, build-web]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download WebGUI dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p omnidb-native -p omnidb-server
+
+      - name: Package OmniDB.app DMG and portable tar.gz
+        run: |
+          VERSION="${{ needs.resolve-version.outputs.version }}"
+          mkdir -p dist/macos
+
+          APP_DIR="dist/stage/OmniDB.app"
+          mkdir -p "${APP_DIR}/Contents/MacOS"
+          cp target/release/omnidb-native "${APP_DIR}/Contents/MacOS/omnidb-native"
+          cp target/release/omnidb-server "${APP_DIR}/Contents/MacOS/omnidb-server"
+          sed "s/1\.0\.0/${VERSION}/g" packaging/macos/Info.plist > "${APP_DIR}/Contents/Info.plist"
+          chmod +x "${APP_DIR}/Contents/MacOS/omnidb-native" "${APP_DIR}/Contents/MacOS/omnidb-server"
+
+          ln -s /Applications dist/stage/Applications
+          hdiutil create -volname "OmniDB v${VERSION}" \
+            -srcfolder dist/stage \
+            -ov -format UDZO \
+            "dist/macos/omnidb-v${VERSION}-macos-arm64.dmg"
+
+          tar -C dist/stage -czf "dist/macos/omnidb-v${VERSION}-macos-arm64.tar.gz" OmniDB.app
+
+      - name: Upload macOS installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-macos
+          path: dist/macos/*
+
+  publish-release:
+    needs: [resolve-version, build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: OmniDB ${{ needs.resolve-version.outputs.tag }}
+          generate_release_notes: true
+          files: release-assets/*

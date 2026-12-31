@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OmniDB
+GenericName=Database Client
+Comment=Universal Database Client & Localhost Engine Manager
+Exec=omnidb-native
+Terminal=false
+Categories=Development;Database;
+StartupNotify=true
+

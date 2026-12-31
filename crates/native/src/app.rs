@@ -697,7 +697,7 @@ impl eframe::App for OmniDbApp {
                                     .color(p.on_primary),
                             );
                         });
-                    ui.strong("omnidb-native v2.0");
+                    ui.strong("omnidb-native v1.0");
                     ui.add_space(10.0);
                     ui.colored_label(p.on_surface_variant, s.menu_file);
                     ui.colored_label(p.on_surface_variant, s.menu_connections);
