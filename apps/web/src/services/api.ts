@@ -5,8 +5,10 @@ import type {
   DatabaseEngine,
   LocalEngineSummary,
   ManagedServiceInfo,
-  QueryResult,
+  QueryWithSnapshotResult,
+  RollbackReport,
   SchemaInfo,
+  SnapshotMetadata,
   StartedLocalEngine,
 } from "../types";
 
@@ -73,11 +75,50 @@ export const api = {
   getSchema: (id: string) =>
     request<SchemaInfo>(`/api/connections/${encodeURIComponent(id)}/schema`),
 
-  executeQuery: (id: string, query: string, piiBlur: boolean) =>
-    request<QueryResult>(`/api/connections/${encodeURIComponent(id)}/query`, {
-      method: "POST",
-      body: JSON.stringify({ query, pii_blur: piiBlur }),
-    }),
+  executeQuery: (
+    id: string,
+    query: string,
+    piiBlur: boolean,
+    autoSnapshot = false
+  ) =>
+    request<QueryWithSnapshotResult>(
+      `/api/connections/${encodeURIComponent(id)}/query`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          query,
+          pii_blur: piiBlur,
+          auto_snapshot: autoSnapshot,
+        }),
+      }
+    ),
+
+  listSnapshots: (connectionId?: string) =>
+    request<SnapshotMetadata[]>(
+      connectionId
+        ? `/api/snapshots?connection_id=${encodeURIComponent(connectionId)}`
+        : "/api/snapshots"
+    ),
+
+  createSnapshot: (
+    connectionId: string,
+    label: string,
+    sql: string,
+    targetTable?: string
+  ) =>
+    request<SnapshotMetadata>(
+      `/api/connections/${encodeURIComponent(connectionId)}/snapshots`,
+      {
+        method: "POST",
+        body: JSON.stringify({ label, sql, target_table: targetTable }),
+      }
+    ),
+
+  rollbackSnapshot: (connectionId: string, snapshotId: string) =>
+    request<RollbackReport>(
+      `/api/connections/${encodeURIComponent(connectionId)}/snapshots/${encodeURIComponent(snapshotId)}/rollback`,
+      { method: "POST" }
+    ),
 
   listServices: () => request<ManagedServiceInfo[]>("/api/local/services"),
 

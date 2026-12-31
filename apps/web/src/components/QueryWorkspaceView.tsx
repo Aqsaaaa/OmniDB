@@ -11,7 +11,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { Dictionary } from "../i18n";
-import type { DatabaseEngine, QueryResult, SnapshotRecord } from "../types";
+import type { DatabaseEngine, QueryResult, SnapshotMetadata } from "../types";
 import { formatSqlBasic } from "../utils/pii";
 import { DataTable } from "./DataTable";
 import { JsonTree } from "./JsonTree";
@@ -32,7 +32,7 @@ interface QueryWorkspaceViewProps {
   onTakeSnapshot: () => void;
   onInstantRollback: (id: string) => void;
   onQuickDemo: () => void;
-  snapshots: SnapshotRecord[];
+  snapshots: SnapshotMetadata[];
   error: string | null;
   notice: string | null;
 }
@@ -158,7 +158,7 @@ export function QueryWorkspaceView({
                 {t.query.snapshotReady(latestSnap.id)}
               </span>
               <span className="text-xs">
-                {t.query.snapshotDesc(latestSnap.connectionName)}
+                {t.query.snapshotDesc(latestSnap.label)}
               </span>
             </div>
           </div>
@@ -291,7 +291,7 @@ export function QueryWorkspaceView({
                       {snap.label}
                     </span>
                     <span className="font-mono text-[11px] text-omni-on-surface-variant">
-                      {snap.createdAt} • {snap.sizeLabel}
+                      {snap.created_at} • {snap.tables_captured}t / {snap.rows_captured}r • {snap.size_bytes} B
                     </span>
                   </div>
                   <button

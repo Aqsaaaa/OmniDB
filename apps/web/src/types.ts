@@ -93,11 +93,24 @@ export interface StartedLocalEngine {
   connected: boolean;
 }
 
-export interface SnapshotRecord {
+export interface SnapshotMetadata {
   id: string;
-  connectionName: string;
+  connection_id: string;
+  engine: DatabaseEngine;
   label: string;
-  sql: string;
-  createdAt: string;
-  sizeLabel: string;
+  trigger_sql: string;
+  created_at: string;
+  tables_captured: number;
+  rows_captured: number;
+  size_bytes: number;
+}
+
+export interface RollbackReport {
+  snapshot_id: string;
+  tables_restored: number;
+  rows_restored: number;
+}
+
+export interface QueryWithSnapshotResult extends QueryResult {
+  snapshot?: SnapshotMetadata;
 }

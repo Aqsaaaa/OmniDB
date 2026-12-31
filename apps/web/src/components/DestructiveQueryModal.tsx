@@ -1,6 +1,6 @@
 import { AlertTriangle, History, Shield, X } from "lucide-react";
 import type { Dictionary } from "../i18n";
-import type { SnapshotRecord } from "../types";
+import type { SnapshotMetadata } from "../types";
 import type { DestructiveReason } from "../utils/pii";
 
 interface DestructiveQueryModalProps {
@@ -10,7 +10,7 @@ interface DestructiveQueryModalProps {
   sql: string;
   reason: DestructiveReason;
   nextSnapshotId: string;
-  snapshots: SnapshotRecord[];
+  snapshots: SnapshotMetadata[];
   onCancel: () => void;
   onConfirm: () => void;
   onRollback: (snapshotId: string) => void;
@@ -113,7 +113,7 @@ export function DestructiveQueryModal({
                     <div className="flex min-w-0 items-center gap-3">
                       <span className="text-omni-primary">#{snap.id}</span>
                       <span className="truncate font-body text-xs text-omni-on-surface-variant">
-                        {snap.label}
+                        {snap.label} ({snap.tables_captured}t / {snap.rows_captured}r)
                       </span>
                     </div>
                     <button

@@ -15,7 +15,7 @@ import type {
   CreateConnectionPayload,
   QueryResult,
   SchemaInfo,
-  SnapshotRecord,
+  SnapshotMetadata,
   StartedLocalEngine,
 } from "./types";
 import { detectDestructiveSql, type DestructiveReason } from "./utils/pii";
@@ -79,24 +79,7 @@ export default function App() {
 
   const [connModalOpen, setConnModalOpen] = useState(false);
   const [projects, setProjects] = useState<BootProject[]>(INITIAL_PROJECTS);
-  const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([
-    {
-      id: "snap_042",
-      connectionName: "pg_prod_local",
-      label: "Before TRUNCATE staging_logs",
-      sql: "TRUNCATE TABLE staging_logs;",
-      createdAt: "14:22",
-      sizeLabel: "6.4 MB",
-    },
-    {
-      id: "snap_041",
-      connectionName: "pg_prod_local",
-      label: "Before ALTER TABLE users",
-      sql: "ALTER TABLE users ADD COLUMN phone TEXT;",
-      createdAt: "11:05",
-      sizeLabel: "2.1 MB",
-    },
-  ]);
+  const [snapshots, setSnapshots] = useState<SnapshotMetadata[]>([]);
   const [pendingDestructive, setPendingDestructive] = useState<{
     sql: string;
     reason: DestructiveReason;
@@ -135,37 +118,73 @@ export default function App() {
     }
   }, []);
 
+  const refreshSnapshots = useCallback(async () => {
+    try {
+      const list = await api.listSnapshots();
+      setSnapshots(list);
+    } catch {
+      // ignore initial snapshot list error
+    }
+  }, []);
+
   useEffect(() => {
     refreshConnections().catch((err) => setError(String(err)));
-  }, [refreshConnections]);
+    refreshSnapshots();
+  }, [refreshConnections, refreshSnapshots]);
 
-  const nextSnapId = `snap_${String(41 + snapshots.length).padStart(3, "0")}`;
+  const nextSnapId = `snap_${String(snapshots.length + 1).padStart(3, "0")}`;
 
-  const addSnapshot = (label: string, sql: string): string => {
-    const id = `snap_${String(41 + snapshots.length).padStart(3, "0")}`;
-    const rec: SnapshotRecord = {
-      id,
-      connectionName: selectedConn?.name ?? "local",
-      label,
-      sql,
-      createdAt: new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      sizeLabel: "1.2 MB",
-    };
-    setSnapshots((prev) => [rec, ...prev]);
-    return id;
-  };
-
-  const executeQueryRaw = async (connId: string, sql: string) => {
+  const executeQueryRaw = async (
+    connId: string,
+    sql: string,
+    autoSnapshot = false
+  ) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       // Keep server-side pii_blur false so the UI PII toggle is instant.
-      const res = await api.executeQuery(connId, sql, false);
+      const res = await api.executeQuery(connId, sql, false, autoSnapshot);
       setResult(res);
+      if (autoSnapshot) {
+        await refreshSnapshots();
+        await loadSchema(connId);
+        if (res.snapshot) {
+          setNotice(t.query.snapshotCreated(res.snapshot.id));
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTakeSnapshot = async () => {
+    if (!selectedId || !isConnected) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const meta = await api.createSnapshot(selectedId, "Manual snapshot", query);
+      await refreshSnapshots();
+      setNotice(t.query.snapshotCreated(meta.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollback = async (snapshotId: string) => {
+    if (!selectedId || !isConnected) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const report = await api.rollbackSnapshot(selectedId, snapshotId);
+      await loadSchema(selectedId);
+      setNotice(
+        `#${report.snapshot_id} restored (${report.tables_restored}t / ${report.rows_restored}r)`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -180,19 +199,14 @@ export default function App() {
       setPendingDestructive({ sql: query, reason });
       return;
     }
-    await executeQueryRaw(selectedId, query);
+    await executeQueryRaw(selectedId, query, false);
   };
 
   const handleConfirmDestructive = async () => {
     if (!pendingDestructive || !selectedId) return;
-    const snapId = addSnapshot(
-      `Auto-snapshot (${pendingDestructive.reason})`,
-      pendingDestructive.sql
-    );
     const sql = pendingDestructive.sql;
     setPendingDestructive(null);
-    await executeQueryRaw(selectedId, sql);
-    setNotice(t.query.snapshotCreated(snapId));
+    await executeQueryRaw(selectedId, sql, true);
   };
 
   const handleSaveConnection = async (
@@ -442,13 +456,8 @@ export default function App() {
               piiBlur={piiBlur}
               onTogglePiiBlur={() => setPiiBlur((v) => !v)}
               onRun={handleRunQuery}
-              onTakeSnapshot={() => {
-                const id = addSnapshot("Manual snapshot", query);
-                setNotice(t.query.snapshotCreated(id));
-              }}
-              onInstantRollback={(id) => {
-                setNotice(t.query.rolledBack(id));
-              }}
+              onTakeSnapshot={handleTakeSnapshot}
+              onInstantRollback={handleRollback}
               onQuickDemo={handleQuickDemo}
               snapshots={snapshots}
               error={error}
@@ -495,7 +504,7 @@ export default function App() {
         onConfirm={handleConfirmDestructive}
         onRollback={(id) => {
           setPendingDestructive(null);
-          setNotice(t.query.rolledBack(id));
+          handleRollback(id);
         }}
       />
     </div>

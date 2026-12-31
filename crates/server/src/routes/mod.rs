@@ -1,11 +1,13 @@
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use omnidb_core::security::pii::MASK_PLACEHOLDER;
-use omnidb_core::{AppState, ConnectionConfig, DatabaseEngine, OmniError, QueryResult};
+use omnidb_core::{
+    AppState, ConnectionConfig, DatabaseEngine, OmniError, QueryResult, SnapshotMetadata,
+};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,6 +30,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/connections/{id}/disconnect", post(disconnect_db))
         .route("/api/connections/{id}/schema", get(get_schema))
         .route("/api/connections/{id}/query", post(run_query))
+        .route("/api/snapshots", get(list_snapshots))
+        .route("/api/connections/{id}/snapshots", post(create_snapshot))
+        .route(
+            "/api/connections/{id}/snapshots/{snap_id}/rollback",
+            post(rollback_snapshot),
+        )
         .route("/api/local/services", get(list_services))
         .route("/api/local/engines", get(list_local_engines))
         .route("/api/local/start", post(start_local_engine_route))
@@ -181,6 +189,16 @@ struct QueryRequest {
     query: String,
     #[serde(default)]
     pii_blur: bool,
+    #[serde(default)]
+    auto_snapshot: bool,
+}
+
+#[derive(Serialize)]
+struct QueryResponseWithSnapshot {
+    #[serde(flatten)]
+    result: QueryResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<SnapshotMetadata>,
 }
 
 fn mask_result_if_requested(mut result: QueryResult, pii_blur: bool) -> QueryResult {
@@ -203,9 +221,59 @@ async fn run_query(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(req): Json<QueryRequest>,
-) -> Result<Json<QueryResult>, (StatusCode, Json<ErrorBody>)> {
-    let result = state.execute_query(&id, &req.query).await.map_err(map_error)?;
-    Ok(Json(mask_result_if_requested(result, req.pii_blur)))
+) -> Result<Json<QueryResponseWithSnapshot>, (StatusCode, Json<ErrorBody>)> {
+    let (result, snapshot) = state
+        .execute_query_with_snapshot(&id, &req.query, req.auto_snapshot)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(QueryResponseWithSnapshot {
+        result: mask_result_if_requested(result, req.pii_blur),
+        snapshot,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SnapshotListQuery {
+    connection_id: Option<String>,
+}
+
+async fn list_snapshots(
+    State(state): State<AppState>,
+    Query(q): Query<SnapshotListQuery>,
+) -> Json<Value> {
+    let list = state.list_snapshots(q.connection_id.as_deref()).await;
+    Json(serde_json::to_value(list).unwrap_or(Value::Array(vec![])))
+}
+
+#[derive(Deserialize)]
+struct CreateSnapshotRequest {
+    label: String,
+    #[serde(default)]
+    sql: String,
+    target_table: Option<String>,
+}
+
+async fn create_snapshot(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<CreateSnapshotRequest>,
+) -> Result<(StatusCode, Json<SnapshotMetadata>), (StatusCode, Json<ErrorBody>)> {
+    let meta = state
+        .create_snapshot(&id, &req.label, &req.sql, req.target_table.as_deref())
+        .await
+        .map_err(map_error)?;
+    Ok((StatusCode::CREATED, Json(meta)))
+}
+
+async fn rollback_snapshot(
+    State(state): State<AppState>,
+    Path((id, snap_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorBody>)> {
+    let report = state
+        .rollback_snapshot(&id, &snap_id)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(serde_json::to_value(report).unwrap_or(Value::Null)))
 }
 
 async fn list_services(State(state): State<AppState>) -> Json<Value> {
