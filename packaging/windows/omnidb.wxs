@@ -1,4 +1,5 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
     Name="OmniDB"
     Manufacturer="OmniDB"
@@ -9,6 +10,9 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of OmniDB is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Aqsaaaa/OmniDB" />
+    <Property Id="ARPCOMMENTS" Value="Universal Database Client and Zero-Sudo Localhost Engine Manager" />
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="OmniDB" />
     </StandardDirectory>
@@ -16,6 +20,8 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="ApplicationProgramsFolder" Name="OmniDB" />
     </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
 
     <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
       <Component Id="OmniDbBinaries" Guid="3B7E5C4A-9A21-4F3A-8C52-1D4E7B9F2A10">
@@ -35,13 +41,13 @@
     <ComponentGroup Id="ShortcutComponents" Directory="ApplicationProgramsFolder">
       <Component Id="ApplicationShortcuts" Guid="7C2A9E11-4B63-4D8F-A021-5E8C3F1A9B44">
         <Shortcut
-          Id="OmniDbDesktopShortcut"
+          Id="OmniDbDesktopMenuShortcut"
           Name="OmniDB (Desktop)"
           Description="Launch OmniDB native desktop client"
           Target="[INSTALLFOLDER]omnidb-native.exe"
           WorkingDirectory="INSTALLFOLDER" />
         <Shortcut
-          Id="OmniDbServerShortcut"
+          Id="OmniDbServerMenuShortcut"
           Name="OmniDB (Web Server)"
           Description="Start OmniDB local WebGUI server"
           Target="[INSTALLFOLDER]omnidb-server.exe"
@@ -57,10 +63,50 @@
       </Component>
     </ComponentGroup>
 
+    <ComponentGroup Id="DesktopShortcutComponents" Directory="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="A91C4D2F-6E3B-4A89-9D71-2F5B8E4C1A77">
+        <Shortcut
+          Id="OmniDbHomeShortcut"
+          Name="OmniDB"
+          Description="Launch OmniDB Universal Database Client"
+          Target="[INSTALLFOLDER]omnidb-native.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\OmniDB\DesktopShortcut"
+          Name="installed"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
     <Feature Id="MainFeature" Title="OmniDB" Level="1">
       <ComponentGroupRef Id="ProductComponents" />
       <ComponentGroupRef Id="ShortcutComponents" />
+      <ComponentGroupRef Id="DesktopShortcutComponents" />
     </Feature>
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="packaging\windows\license.rtf" />
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch OmniDB" />
+    <Property Id="WixShellExecTarget" Value="[#OmniDbNativeExe]" />
+
+    <CustomAction
+      Id="LaunchApplication"
+      BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+      DllEntry="WixShellExec"
+      Impersonate="yes" />
+
+    <UI>
+      <Publish
+        Dialog="ExitDialog"
+        Control="Finish"
+        Event="DoAction"
+        Value="LaunchApplication"
+        Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
   </Package>
 </Wix>
-
