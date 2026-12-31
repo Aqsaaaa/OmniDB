@@ -9,7 +9,7 @@ use omnidb_core::AppState;
 
 fn main() -> eframe::Result<()> {
     let runtime = tokio::runtime::Runtime::new().expect("failed to start tokio runtime");
-    let state = AppState::new();
+    let state = AppState::default_persistent();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

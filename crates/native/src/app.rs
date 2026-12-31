@@ -244,6 +244,8 @@ impl OmniDbApp {
         let ctx = cc.egui_ctx.clone();
 
         runtime.spawn(async move {
+            send_snapshot(&worker_state, &event_tx).await;
+            ctx.request_repaint();
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     CoreCommand::AddConnection(cfg) => match worker_state.add_connection(cfg).await

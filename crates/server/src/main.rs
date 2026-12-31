@@ -13,7 +13,7 @@ async fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(7878);
 
-    let state = AppState::new();
+    let state = AppState::default_persistent();
     let cors = CorsLayer::new()
         .allow_origin([
             "http://localhost:5173".parse::<HeaderValue>().unwrap(),

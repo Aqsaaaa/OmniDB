@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::RwLock;
@@ -17,6 +18,7 @@ pub struct AppState {
     connections: Arc<RwLock<HashMap<String, ConnectionConfig>>>,
     active_drivers: Arc<RwLock<HashMap<String, Arc<dyn DatabaseDriver>>>>,
     credentials: CredentialStore,
+    persistence_path: Option<PathBuf>,
     pub process_manager: ProcessManager,
     pub binary_manager: BinaryManager,
     pub snapshot_manager: SnapshotManager,
@@ -26,6 +28,79 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn default_connections_path() -> PathBuf {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("omnidb")
+            .join("connections.json")
+    }
+
+    pub fn with_persistence(path: PathBuf) -> Self {
+        let mut initial = HashMap::new();
+        if path.is_file() {
+            match std::fs::read_to_string(&path) {
+                Ok(raw) => match serde_json::from_str::<Vec<ConnectionConfig>>(&raw) {
+                    Ok(list) => {
+                        for cfg in list {
+                            initial.insert(cfg.id.clone(), cfg);
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("warn: failed to parse '{}': {err}", path.display());
+                    }
+                },
+                Err(err) => {
+                    eprintln!("warn: failed to read '{}': {err}", path.display());
+                }
+            }
+        }
+        Self {
+            connections: Arc::new(RwLock::new(initial)),
+            persistence_path: Some(path),
+            ..Self::default()
+        }
+    }
+
+    pub fn default_persistent() -> Self {
+        Self::with_persistence(Self::default_connections_path())
+    }
+
+    fn persist_connections(&self, conns: &HashMap<String, ConnectionConfig>) {
+        let Some(path) = &self.persistence_path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                eprintln!(
+                    "warn: failed to create connections dir '{}': {err}",
+                    parent.display()
+                );
+                return;
+            }
+        }
+        let mut list: Vec<&ConnectionConfig> = conns.values().collect();
+        list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let json = match serde_json::to_string_pretty(&list) {
+            Ok(data) => data,
+            Err(err) => {
+                eprintln!("warn: failed to serialize connections: {err}");
+                return;
+            }
+        };
+        let tmp_path = path.with_extension("json.tmp");
+        if let Err(err) = std::fs::write(&tmp_path, json) {
+            eprintln!("warn: failed to write '{}': {err}", tmp_path.display());
+            return;
+        }
+        if let Err(err) = std::fs::rename(&tmp_path, path) {
+            eprintln!(
+                "warn: failed to persist connections to '{}': {err}",
+                path.display()
+            );
+            let _ = std::fs::remove_file(&tmp_path);
+        }
     }
 
     /// Save or update a connection configuration.
@@ -55,6 +130,7 @@ impl AppState {
 
         let mut conns = self.connections.write().await;
         conns.insert(config.id.clone(), config.clone());
+        self.persist_connections(&conns);
         Ok(config)
     }
 
@@ -76,7 +152,11 @@ impl AppState {
     pub async fn remove_connection(&self, id: &str) -> Result<()> {
         let removed = {
             let mut conns = self.connections.write().await;
-            conns.remove(id)
+            let removed = conns.remove(id);
+            if removed.is_some() {
+                self.persist_connections(&conns);
+            }
+            removed
         };
         if removed.is_none() {
             return Err(OmniError::NotFound(format!("connection '{id}'")));
@@ -367,5 +447,43 @@ mod tests {
 
         state.process_manager.shutdown_all().await;
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[tokio::test]
+    async fn persists_connections_across_restarts_without_plaintext_password() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("omnidb-persist-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let path = tmp_dir.join("connections.json");
+
+        let state1 = AppState::with_persistence(path.clone());
+        let cfg = ConnectionConfig {
+            id: "pg-1".into(),
+            name: "Local PG".into(),
+            engine: DatabaseEngine::Postgres,
+            host: Some("127.0.0.1".into()),
+            port: Some(5432),
+            username: Some("postgres".into()),
+            password: Some("supersecret".into()),
+            database: Some("app".into()),
+            file_path: None,
+            uri: None,
+        };
+        state1.add_connection(cfg).await.unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("supersecret"));
+        assert!(raw.contains("Local PG"));
+
+        let state2 = AppState::with_persistence(path.clone());
+        let loaded = state2.list_connections().await;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "pg-1");
+
+        state2.remove_connection("pg-1").await.unwrap();
+        let state3 = AppState::with_persistence(path);
+        assert!(state3.list_connections().await.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
