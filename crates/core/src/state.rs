@@ -7,6 +7,9 @@ use crate::drivers::{connect_driver, ConnectionConfig, DatabaseDriver, QueryResu
 use crate::error::{OmniError, Result};
 use crate::manager::{BinaryManager, ProcessManager};
 use crate::security::keyring::CredentialStore;
+use crate::snapshot::{
+    detect_destructive_query, RollbackReport, SnapshotManager, SnapshotMetadata,
+};
 
 /// Shared runtime state used by both `omnidb-native` and `omnidb-server`.
 #[derive(Clone, Default)]
@@ -16,6 +19,7 @@ pub struct AppState {
     credentials: CredentialStore,
     pub process_manager: ProcessManager,
     pub binary_manager: BinaryManager,
+    pub snapshot_manager: SnapshotManager,
 }
 
 impl AppState {
@@ -136,6 +140,66 @@ impl AppState {
     pub async fn list_schema(&self, id: &str) -> Result<SchemaInfo> {
         let driver = self.get_active_driver(id).await?;
         driver.list_schema().await
+    }
+
+    /// Capture a Time-Travel Snapshot for an active SQL connection.
+    pub async fn create_snapshot(
+        &self,
+        id: &str,
+        label: &str,
+        trigger_sql: &str,
+        target_table: Option<&str>,
+    ) -> Result<SnapshotMetadata> {
+        let driver = self.get_active_driver(id).await?;
+        self.snapshot_manager
+            .capture(id, driver.as_ref(), label, trigger_sql, target_table)
+            .await
+    }
+
+    /// List captured snapshots newest-first, optionally scoped to one connection.
+    pub async fn list_snapshots(&self, connection_id: Option<&str>) -> Vec<SnapshotMetadata> {
+        self.snapshot_manager.list(connection_id).await
+    }
+
+    /// Restore a previously captured snapshot onto an active connection.
+    pub async fn rollback_snapshot(&self, id: &str, snapshot_id: &str) -> Result<RollbackReport> {
+        let driver = self.get_active_driver(id).await?;
+        self.snapshot_manager
+            .rollback(snapshot_id, driver.as_ref())
+            .await
+    }
+
+    /// Execute a query, automatically capturing a snapshot first if destructive and requested.
+    pub async fn execute_query_with_snapshot(
+        &self,
+        id: &str,
+        query: &str,
+        auto_snapshot: bool,
+    ) -> Result<(QueryResult, Option<SnapshotMetadata>)> {
+        if query.trim().is_empty() {
+            return Err(OmniError::InvalidInput("query cannot be empty".into()));
+        }
+        let driver = self.get_active_driver(id).await?;
+        let mut created = None;
+        if auto_snapshot {
+            if let Some(info) = detect_destructive_query(query) {
+                if driver.engine() != crate::drivers::DatabaseEngine::MongoDb {
+                    let meta = self
+                        .snapshot_manager
+                        .capture(
+                            id,
+                            driver.as_ref(),
+                            &format!("Auto ({})", info.badge),
+                            query,
+                            info.target_table.as_deref(),
+                        )
+                        .await?;
+                    created = Some(meta);
+                }
+            }
+        }
+        let result = driver.execute_query(query).await?;
+        Ok((result, created))
     }
 }
 

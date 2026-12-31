@@ -10,3 +10,4 @@ apps/web/dist
 *.db-shm
 .DS_Store
 
+/UI
