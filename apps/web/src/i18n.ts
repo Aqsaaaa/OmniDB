@@ -123,6 +123,12 @@ export interface Dictionary {
     notInstalled: string;
     portBusy: string;
     openInQuery: string;
+    downloadAndInstall: string;
+    installing: string;
+    extracting: string;
+    logConsoleTitle: string;
+    clearLogs: string;
+    noLogsYet: string;
   };
   erd: {
     autoLayout: string;
@@ -321,6 +327,12 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       notInstalled: "Belum Terpasang",
       portBusy: "Port Dipakai",
       openInQuery: "Buka di Query Editor",
+      downloadAndInstall: "Download & Install",
+      installing: "Mengunduh...",
+      extracting: "Mengekstrak...",
+      logConsoleTitle: "Log Console (Download & Engine)",
+      clearLogs: "Bersihkan Log",
+      noLogsYet: "Belum ada aktivitas download atau engine.",
     },
     erd: {
       autoLayout: "Auto-Layout Rapi (Dagre)",
@@ -523,6 +535,12 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       notInstalled: "Not Installed",
       portBusy: "Port In Use",
       openInQuery: "Open in Query Editor",
+      downloadAndInstall: "Download & Install",
+      installing: "Downloading...",
+      extracting: "Extracting...",
+      logConsoleTitle: "Log Console (Download & Engine)",
+      clearLogs: "Clear Logs",
+      noLogsYet: "No download or engine activity yet.",
     },
     erd: {
       autoLayout: "Auto-Layout (Dagre)",

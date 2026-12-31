@@ -4,7 +4,8 @@ pub mod process;
 pub mod workspace;
 
 pub use binary::{
-    resolve_spec, BinaryManager, BinarySpec, Platform, ProgressCallback, TargetArch, TargetOs,
+    resolve_spec, ArchiveFormat, BinaryManager, BinarySpec, InstallLogEntry, InstallProgress,
+    InstallStatus, Platform, ProgressCallback, TargetArch, TargetOs,
 };
 pub use local_engine::{
     detect_local_engines, find_binary, start_local_engine, start_local_engine_in,

@@ -86,6 +86,37 @@ export interface LocalEngineSummary {
   running: boolean;
   running_port?: number | null;
   pid?: number | null;
+  platform_label?: string;
+  download_version?: string;
+}
+
+export type InstallStatus =
+  | "idle"
+  | "downloading"
+  | "extracting"
+  | "done"
+  | "failed";
+
+export interface InstallProgress {
+  engine: DatabaseEngine;
+  status: InstallStatus;
+  downloaded_bytes: number;
+  total_bytes?: number | null;
+  percent?: number | null;
+  target_path?: string | null;
+  error?: string | null;
+}
+
+export interface InstallLogEntry {
+  timestamp: string;
+  engine: string;
+  level: string;
+  message: string;
+}
+
+export interface InstallStatusResponse {
+  progress: InstallProgress[];
+  logs: InstallLogEntry[];
 }
 
 export interface StartedLocalEngine {

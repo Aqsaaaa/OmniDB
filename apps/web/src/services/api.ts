@@ -4,6 +4,7 @@ import type {
   ConnectionsResponse,
   CreateConnectionPayload,
   DatabaseEngine,
+  InstallStatusResponse,
   LocalEngineSummary,
   ManagedServiceInfo,
   ProjectEnvConfig,
@@ -125,6 +126,19 @@ export const api = {
   listServices: () => request<ManagedServiceInfo[]>("/api/local/services"),
 
   listLocalEngines: () => request<LocalEngineSummary[]>("/api/local/engines"),
+
+  installLocalEngine: (engine: DatabaseEngine) =>
+    request<{ started: boolean; engine: DatabaseEngine }>("/api/local/install", {
+      method: "POST",
+      body: JSON.stringify({ engine }),
+    }),
+
+  getInstallStatus: () => request<InstallStatusResponse>("/api/local/install/status"),
+
+  clearInstallLogs: () =>
+    request<{ cleared: boolean }>("/api/local/logs/clear", {
+      method: "POST",
+    }),
 
   startLocalEngine: (
     engine: DatabaseEngine,

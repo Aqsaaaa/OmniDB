@@ -7,7 +7,10 @@ use tokio::process::Command;
 
 use crate::drivers::{ConnectionConfig, DatabaseEngine};
 use crate::error::{OmniError, Result};
-use crate::manager::{find_available_port, is_port_available, ManagedServiceInfo, ServiceStatus};
+use crate::manager::{
+    find_available_port, is_port_available, resolve_spec, ManagedServiceInfo, Platform,
+    ServiceStatus,
+};
 use crate::state::AppState;
 
 /// Summary of a locally available or managed database engine.
@@ -23,6 +26,8 @@ pub struct LocalEngineSummary {
     pub running: bool,
     pub running_port: Option<u16>,
     pub pid: Option<u32>,
+    pub platform_label: String,
+    pub download_version: String,
 }
 
 /// Payload returned after a local engine starts (and optionally connects).
@@ -63,10 +68,12 @@ fn display_name_for(engine: DatabaseEngine) -> &'static str {
 
 fn candidate_names_for(engine: DatabaseEngine) -> &'static [&'static str] {
     match engine {
-        DatabaseEngine::MariaDb | DatabaseEngine::MySql => &["mariadbd", "mysqld"],
-        DatabaseEngine::Postgres => &["postgres"],
-        DatabaseEngine::MongoDb => &["mongod"],
-        DatabaseEngine::Sqlite => &["sqlite3"],
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
+            &["mariadbd", "mariadbd.exe", "mysqld", "mysqld.exe"]
+        }
+        DatabaseEngine::Postgres => &["postgres", "postgres.exe"],
+        DatabaseEngine::MongoDb => &["mongod", "mongod.exe"],
+        DatabaseEngine::Sqlite => &["sqlite3", "sqlite3.exe"],
     }
 }
 
@@ -94,12 +101,30 @@ fn search_binary_by_names(names: &[&str]) -> Option<PathBuf> {
 
 /// Finds an installed binary for `engine` in OmniDB's managed directory or system paths.
 pub fn find_binary(state: &AppState, engine: DatabaseEngine) -> Option<PathBuf> {
-    if let Ok(managed) = state.binary_manager.binary_path(engine) {
-        if managed.is_file() {
-            return Some(managed);
-        }
+    if let Some(managed) = state.binary_manager.find_installed_binary(engine) {
+        return Some(managed);
     }
     search_binary_by_names(candidate_names_for(engine))
+}
+
+fn find_companion(
+    state: &AppState,
+    engine: DatabaseEngine,
+    server_bin: &Path,
+    names: &[&str],
+) -> Option<PathBuf> {
+    if let Some(parent) = server_bin.parent() {
+        for name in names {
+            let sibling = parent.join(name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Some(managed) = state.binary_manager.find_companion_binary(engine, names) {
+        return Some(managed);
+    }
+    search_binary_by_names(names)
 }
 
 pub(crate) fn default_data_root() -> PathBuf {
@@ -131,6 +156,13 @@ pub async fn detect_local_engines(state: &AppState) -> Vec<LocalEngineSummary> {
             .iter()
             .find(|s| s.id == service_id && s.status == ServiceStatus::Running);
 
+        let platform_label = Platform::current().map(|p| p.label()).unwrap_or_default();
+        let download_version = Platform::current()
+            .ok()
+            .and_then(|p| resolve_spec(engine, p).ok())
+            .map(|sp| sp.version)
+            .unwrap_or_else(|| "system".to_string());
+
         summaries.push(LocalEngineSummary {
             service_id,
             engine,
@@ -142,6 +174,8 @@ pub async fn detect_local_engines(state: &AppState) -> Vec<LocalEngineSummary> {
             running: active.is_some(),
             running_port: active.map(|s| s.port),
             pid: active.and_then(|s| s.pid),
+            platform_label,
+            download_version,
         });
     }
 
@@ -289,19 +323,40 @@ pub async fn start_local_engine_in(
             }
 
             if !data_dir.join("mysql").is_dir() {
-                let installer = search_binary_by_names(&["mariadb-install-db", "mysql_install_db"])
-                    .ok_or_else(|| {
-                        OmniError::NotFound("mariadb-install-db not found on this system".into())
-                    })?;
+                let installer = find_companion(
+                    state,
+                    engine,
+                    &bin,
+                    &[
+                        "mariadb-install-db",
+                        "mariadb-install-db.exe",
+                        "mysql_install_db",
+                        "mysql_install_db.exe",
+                    ],
+                )
+                .ok_or_else(|| {
+                    OmniError::NotFound("mariadb-install-db not found on this system".into())
+                })?;
+                state
+                    .binary_manager
+                    .log(
+                        "maria_db",
+                        "info",
+                        format!("Initializing MariaDB data dir via {}", installer.display()),
+                    )
+                    .await;
                 let mut init_cmd = Command::new(&installer);
                 init_cmd
                     .env("TMPDIR", &tmp_dir)
                     .arg("--no-defaults")
                     .arg(format!("--datadir={}", data_dir.display()))
-                    .arg(format!("--tmpdir={}", tmp_dir.display()))
-                    .arg("--auth-root-authentication-method=normal");
-                if Path::new("/usr/share/mariadb").is_dir() {
-                    init_cmd.arg("--basedir=/usr");
+                    .arg(format!("--tmpdir={}", tmp_dir.display()));
+                #[cfg(unix)]
+                {
+                    init_cmd.arg("--auth-root-authentication-method=normal");
+                    if Path::new("/usr/share/mariadb").is_dir() {
+                        init_cmd.arg("--basedir=/usr");
+                    }
                 }
                 let output = init_cmd
                     .output()
@@ -328,18 +383,23 @@ FLUSH PRIVILEGES;\n";
             std::fs::write(&init_sql_path, init_sql)?;
 
             let port = find_available_port(preferred_port.unwrap_or(3306), 50)?;
-            let args = vec![
+            let mut args = vec![
                 "--no-defaults".to_string(),
                 format!("--datadir={}", data_dir.display()),
                 format!("--tmpdir={}", tmp_dir.display()),
-                format!("--socket={}", data_dir.join("mariadb.sock").display()),
                 format!("--pid-file={}", data_dir.join("mariadb.pid").display()),
                 "--bind-address=127.0.0.1".to_string(),
                 format!("--port={port}"),
                 format!("--init-file={}", init_sql_path.display()),
                 format!("--log-error={}", log_path.display()),
             ];
+            #[cfg(unix)]
+            args.push(format!("--socket={}", data_dir.join("mariadb.sock").display()));
 
+            state
+                .binary_manager
+                .log("maria_db", "info", format!("Starting MariaDB on 127.0.0.1:{port}..."))
+                .await;
             let svc = state
                 .process_manager
                 .start_service(&service_id, DatabaseEngine::MariaDb, &bin, &args, port, Some(data_dir))
@@ -347,6 +407,10 @@ FLUSH PRIVILEGES;\n";
 
             wait_for_tcp_or_exit(state, &service_id, port, &log_path, Duration::from_secs(15))
                 .await?;
+            state
+                .binary_manager
+                .log("maria_db", "ok", format!("MariaDB ready on 127.0.0.1:{port}"))
+                .await;
 
             let conn = ConnectionConfig {
                 id: service_id,
@@ -403,9 +467,18 @@ FLUSH PRIVILEGES;\n";
             }
 
             if !data_dir.join("PG_VERSION").is_file() {
-                let initdb = search_binary_by_names(&["initdb"]).ok_or_else(|| {
-                    OmniError::NotFound("initdb binary not found on this system".into())
-                })?;
+                let initdb = find_companion(state, engine, &bin, &["initdb", "initdb.exe"])
+                    .ok_or_else(|| {
+                        OmniError::NotFound("initdb binary not found on this system".into())
+                    })?;
+                state
+                    .binary_manager
+                    .log(
+                        "postgres",
+                        "info",
+                        format!("Initializing PostgreSQL cluster via {}", initdb.display()),
+                    )
+                    .await;
                 let output = Command::new(&initdb)
                     .arg("-D")
                     .arg(&data_dir)
@@ -427,17 +500,24 @@ FLUSH PRIVILEGES;\n";
             }
 
             let port = find_available_port(preferred_port.unwrap_or(5432), 50)?;
-            let args = vec![
+            let mut args = vec![
                 "-D".to_string(),
                 data_dir.display().to_string(),
                 "-h".to_string(),
                 "127.0.0.1".to_string(),
                 "-p".to_string(),
                 port.to_string(),
-                "-k".to_string(),
-                data_dir.display().to_string(),
             ];
+            #[cfg(unix)]
+            {
+                args.push("-k".to_string());
+                args.push(data_dir.display().to_string());
+            }
 
+            state
+                .binary_manager
+                .log("postgres", "info", format!("Starting PostgreSQL on 127.0.0.1:{port}..."))
+                .await;
             let svc = state
                 .process_manager
                 .start_service(&service_id, DatabaseEngine::Postgres, &bin, &args, port, Some(data_dir))
@@ -445,6 +525,10 @@ FLUSH PRIVILEGES;\n";
 
             wait_for_tcp_or_exit(state, &service_id, port, &log_path, Duration::from_secs(15))
                 .await?;
+            state
+                .binary_manager
+                .log("postgres", "ok", format!("PostgreSQL ready on 127.0.0.1:{port}"))
+                .await;
 
             let conn = ConnectionConfig {
                 id: service_id,

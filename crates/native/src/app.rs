@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use eframe::egui;
-use omnidb_core::manager::{detect_local_engines, start_local_engine, LocalEngineSummary};
+use omnidb_core::manager::{
+    detect_local_engines, start_local_engine, InstallLogEntry, InstallProgress, LocalEngineSummary,
+};
 use omnidb_core::{
     detect_destructive_query, AppState, ConnectionConfig, DatabaseEngine, QueryResult,
     RollbackReport, SchemaInfo, SnapshotMetadata,
@@ -131,6 +133,8 @@ pub enum CoreCommand {
     },
     RefreshSchema(String),
     RefreshLocalEngines,
+    InstallLocalEngine(DatabaseEngine),
+    ClearInstallLogs,
     StartLocalEngine(DatabaseEngine),
     StopLocalEngine(String),
 }
@@ -156,6 +160,10 @@ pub enum CoreEvent {
         result: QueryResult,
     },
     LocalEnginesUpdated(Vec<LocalEngineSummary>),
+    InstallStateUpdated {
+        progress: Vec<InstallProgress>,
+        logs: Vec<InstallLogEntry>,
+    },
     Error(String),
 }
 
@@ -247,6 +255,8 @@ pub struct OmniDbApp {
     pub busy: bool,
     pub form: AddConnectionForm,
     pub local_engines: Vec<LocalEngineSummary>,
+    pub install_progress: Vec<InstallProgress>,
+    pub install_logs: Vec<InstallLogEntry>,
     pub erd_node_positions: HashMap<String, egui::Pos2>,
     pub sql_builder: SqlBuilderState,
     pub migrator_pg_output: String,
@@ -440,7 +450,57 @@ impl OmniDbApp {
                     },
                     CoreCommand::RefreshLocalEngines => {
                         let engines = detect_local_engines(&worker_state).await;
+                        let progress = worker_state.binary_manager.all_progress().await;
+                        let logs = worker_state.binary_manager.logs().await;
                         let _ = event_tx.send(CoreEvent::LocalEnginesUpdated(engines));
+                        let _ = event_tx.send(CoreEvent::InstallStateUpdated { progress, logs });
+                    }
+                    CoreCommand::InstallLocalEngine(engine) => {
+                        let mgr = worker_state.binary_manager.clone();
+                        let state_for_done = worker_state.clone();
+                        let tx = event_tx.clone();
+                        let repaint_ctx = ctx.clone();
+                        tokio::spawn(async move {
+                            let done_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let poll_flag = done_flag.clone();
+                            let poll_mgr = mgr.clone();
+                            let poll_tx = tx.clone();
+                            let poll_ctx = repaint_ctx.clone();
+                            let poller = tokio::spawn(async move {
+                                while !poll_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                    let progress = poll_mgr.all_progress().await;
+                                    let logs = poll_mgr.logs().await;
+                                    let _ = poll_tx.send(CoreEvent::InstallStateUpdated {
+                                        progress,
+                                        logs,
+                                    });
+                                    poll_ctx.request_repaint();
+                                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                                }
+                            });
+
+                            let res = mgr.install_engine(engine, None).await;
+                            done_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                            let _ = poller.await;
+
+                            let progress = mgr.all_progress().await;
+                            let logs = mgr.logs().await;
+                            let _ = tx.send(CoreEvent::InstallStateUpdated { progress, logs });
+                            let engines = detect_local_engines(&state_for_done).await;
+                            let _ = tx.send(CoreEvent::LocalEnginesUpdated(engines));
+                            if let Err(e) = res {
+                                let _ = tx.send(CoreEvent::Error(e.to_string()));
+                            }
+                            repaint_ctx.request_repaint();
+                        });
+                    }
+                    CoreCommand::ClearInstallLogs => {
+                        worker_state.binary_manager.clear_logs().await;
+                        let progress = worker_state.binary_manager.all_progress().await;
+                        let _ = event_tx.send(CoreEvent::InstallStateUpdated {
+                            progress,
+                            logs: Vec::new(),
+                        });
                     }
                     CoreCommand::StartLocalEngine(engine) => {
                         match start_local_engine(&worker_state, engine, None, true).await {
@@ -511,6 +571,8 @@ impl OmniDbApp {
             busy: false,
             form: AddConnectionForm::default(),
             local_engines: Vec::new(),
+            install_progress: Vec::new(),
+            install_logs: Vec::new(),
             erd_node_positions: HashMap::new(),
             sql_builder: SqlBuilderState::default(),
             migrator_pg_output: "INTEGER GENERATED ALWAYS AS IDENTITY | BOOLEAN DEFAULT FALSE | \"users\".\"email\"".to_string(),
@@ -630,6 +692,10 @@ impl OmniDbApp {
                 }
                 CoreEvent::LocalEnginesUpdated(engines) => {
                     self.local_engines = engines;
+                }
+                CoreEvent::InstallStateUpdated { progress, logs } => {
+                    self.install_progress = progress;
+                    self.install_logs = logs;
                 }
                 CoreEvent::Error(msg) => {
                     self.error_message = Some(msg.clone());

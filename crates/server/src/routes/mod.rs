@@ -38,6 +38,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/local/services", get(list_services))
         .route("/api/local/engines", get(list_local_engines))
+        .route("/api/local/install", post(install_local_engine_route))
+        .route("/api/local/install/status", get(install_status_route))
+        .route("/api/local/logs/clear", post(clear_local_logs_route))
         .route("/api/local/start", post(start_local_engine_route))
         .route("/api/local/stop/{id}", post(stop_service))
         .route("/api/workspace/projects", get(list_workspace_projects))
@@ -287,6 +290,40 @@ async fn list_services(State(state): State<AppState>) -> Json<Value> {
 async fn list_local_engines(State(state): State<AppState>) -> Json<Value> {
     let engines = omnidb_core::manager::detect_local_engines(&state).await;
     Json(serde_json::to_value(engines).unwrap_or(Value::Array(vec![])))
+}
+
+#[derive(Deserialize)]
+struct InstallLocalEngineRequest {
+    engine: DatabaseEngine,
+}
+
+async fn install_local_engine_route(
+    State(state): State<AppState>,
+    Json(req): Json<InstallLocalEngineRequest>,
+) -> (StatusCode, Json<Value>) {
+    let mgr = state.binary_manager.clone();
+    let engine = req.engine;
+    tokio::spawn(async move {
+        let _ = mgr.install_engine(engine, None).await;
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "started": true, "engine": engine })),
+    )
+}
+
+async fn install_status_route(State(state): State<AppState>) -> Json<Value> {
+    let progress = state.binary_manager.all_progress().await;
+    let logs = state.binary_manager.logs().await;
+    Json(json!({
+        "progress": progress,
+        "logs": logs,
+    }))
+}
+
+async fn clear_local_logs_route(State(state): State<AppState>) -> Json<Value> {
+    state.binary_manager.clear_logs().await;
+    Json(json!({ "cleared": true }))
 }
 
 #[derive(Deserialize)]
