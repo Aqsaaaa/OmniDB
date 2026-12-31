@@ -23,6 +23,19 @@ pub enum DockTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultTab {
+    Table,
+    Json,
+    Snapshots,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigratorTab {
+    Export,
+    Diff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlBuilderMode {
     Select,
     CreateTable,
@@ -213,6 +226,8 @@ pub struct OmniDbApp {
     pub theme: ThemeMode,
     pub locale: Locale,
     pub active_dock: DockTab,
+    pub result_tab: ResultTab,
+    pub migrator_tab: MigratorTab,
     pub connections: Vec<ConnectionConfig>,
     pub active_ids: HashSet<String>,
     pub selected_connection_id: Option<String>,
@@ -226,6 +241,7 @@ pub struct OmniDbApp {
     pub snapshots: Vec<SnapshotMetadata>,
     pub destructive_modal: Option<DestructivePrompt>,
     pub status_message: String,
+    pub notice_message: Option<String>,
     pub error_message: Option<String>,
     pub busy: bool,
     pub form: AddConnectionForm,
@@ -473,6 +489,8 @@ impl OmniDbApp {
             theme: initial_theme,
             locale: Locale::Id,
             active_dock: DockTab::QueryEditor,
+            result_tab: ResultTab::Table,
+            migrator_tab: MigratorTab::Export,
             connections: Vec::new(),
             active_ids: HashSet::new(),
             selected_connection_id: None,
@@ -485,7 +503,8 @@ impl OmniDbApp {
             pii_blur: true,
             snapshots: Vec::new(),
             destructive_modal: None,
-            status_message: "omnidb-core (mpsc) • ready".to_string(),
+            status_message: "omnidb-core • ready".to_string(),
+            notice_message: None,
             error_message: None,
             busy: false,
             form: AddConnectionForm::default(),
@@ -680,30 +699,103 @@ impl eframe::App for OmniDbApp {
         let p = theme::palette(self.theme);
         let s = i18n::strings(self.locale);
 
-        // Native Window Menu Bar
-        egui::TopBottomPanel::top("menu_bar")
-            .exact_height(36.0)
+        // Left Compact Icon Rail (60px) — matches WebGUI shell
+        egui::SidePanel::left("icon_rail")
+            .exact_width(60.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface_lowest)
+                    .stroke(egui::Stroke::NONE)
+                    .inner_margin(egui::Margin::symmetric(10, 14)),
+            )
             .show(ctx, |ui| {
+                // Draw subtle right divider hairline
+                let rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [rect.right_top() + egui::vec2(10.0, -14.0), rect.right_bottom() + egui::vec2(10.0, 14.0)],
+                    egui::Stroke::new(1.0_f32, p.outline_variant),
+                );
+                ui.vertical_centered(|ui| {
+                    let (logo_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
+                    ui.painter().rect_filled(logo_rect, 8.0, p.primary);
+                    ui.painter().text(
+                        logo_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "OD",
+                        egui::FontId::proportional(15.0),
+                        p.on_primary,
+                    );
+
+                    ui.add_space(18.0);
+                    for (tab, icon, label) in [
+                        (DockTab::QueryEditor, theme::NavIcon::Terminal, s.dock_query),
+                        (DockTab::LocalhostEngine, theme::NavIcon::Server, s.dock_localhost),
+                        (DockTab::ErdSqlMaker, theme::NavIcon::Erd, s.dock_erd),
+                        (DockTab::MigratorDiff, theme::NavIcon::Migrator, s.dock_migrator),
+                    ] {
+                        if theme::rail_icon_button(ui, icon, self.active_dock == tab, label, &p)
+                            .clicked()
+                        {
+                            self.active_dock = tab;
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                        if theme::rail_icon_button(
+                            ui,
+                            theme::NavIcon::Key,
+                            false,
+                            s.conn_modal_title,
+                            &p,
+                        )
+                        .clicked()
+                        {
+                            self.form.open = true;
+                        }
+                        ui.add_space(6.0);
+                        theme::pill_badge(ui, "NAT", p.surface_variant, p.on_surface_variant);
+                    });
+                });
+            });
+
+        // Contextual Sidebar Drawer (256px)
+        views::sidebar::show(ctx, self);
+
+        // Clean Top Header (56px) — matches WebGUI header
+        egui::TopBottomPanel::top("header")
+            .exact_height(56.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface_lowest)
+                    .stroke(egui::Stroke::NONE)
+                    .inner_margin(egui::Margin::symmetric(20, 0)),
+            )
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [rect.left_bottom() - egui::vec2(20.0, 0.0), rect.right_bottom() + egui::vec2(20.0, 0.0)],
+                    egui::Stroke::new(1.0_f32, p.outline_variant),
+                );
                 ui.horizontal_centered(|ui| {
-                    egui::Frame::new()
-                        .fill(p.primary)
-                        .corner_radius(4)
-                        .inner_margin(egui::Margin::symmetric(5, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new("OD")
-                                    .small()
-                                    .strong()
-                                    .color(p.on_primary),
-                            );
-                        });
-                    ui.strong("omnidb-native v1.0");
-                    ui.add_space(10.0);
-                    ui.colored_label(p.on_surface_variant, s.menu_file);
-                    ui.colored_label(p.on_surface_variant, s.menu_connections);
-                    ui.colored_label(p.on_surface_variant, s.menu_engine);
-                    ui.colored_label(p.on_surface_variant, s.menu_snapshot);
-                    ui.colored_label(p.on_surface_variant, s.menu_help);
+                    let section_title = match self.active_dock {
+                        DockTab::QueryEditor => s.dock_query,
+                        DockTab::LocalhostEngine => s.dock_localhost,
+                        DockTab::ErdSqlMaker => s.dock_erd,
+                        DockTab::MigratorDiff => s.dock_migrator,
+                    };
+                    ui.label(
+                        egui::RichText::new(section_title)
+                            .size(16.0)
+                            .strong()
+                            .color(p.on_surface),
+                    );
+                    if self.busy {
+                        ui.add_space(8.0);
+                        ui.spinner();
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let theme_txt = if self.theme.is_dark() {
@@ -711,15 +803,55 @@ impl eframe::App for OmniDbApp {
                         } else {
                             s.theme_light
                         };
-                        if ui.small_button(theme_txt).clicked() {
+                        if ui
+                            .add(theme::secondary_button(theme_txt, &p).min_size(egui::vec2(0.0, 28.0)))
+                            .clicked()
+                        {
                             self.theme = self.theme.toggle();
                             theme::apply_theme(ctx, self.theme);
                         }
-                        if ui.small_button(self.locale.code()).clicked() {
+                        if ui
+                            .add(theme::secondary_button(self.locale.code(), &p).min_size(egui::vec2(0.0, 28.0)))
+                            .clicked()
+                        {
                             self.locale = self.locale.toggle();
                         }
+
+                        let has_active_conn = self
+                            .selected_connection_id
+                            .as_deref()
+                            .is_some_and(|id| self.active_ids.contains(id));
+                        if !has_active_conn
+                            && ui
+                                .add_enabled(
+                                    !self.busy,
+                                    theme::primary_button(s.demo_sqlite, &p)
+                                        .min_size(egui::vec2(0.0, 28.0)),
+                                )
+                                .clicked()
+                        {
+                            self.send(CoreCommand::SeedDemoSqlite);
+                        }
+
+                        theme::pill_badge(
+                            ui,
+                            &format!("{} Snapshot", self.snapshots.len()),
+                            p.surface_variant,
+                            p.on_surface_variant,
+                        );
+
+                        let conn_label = self
+                            .selected_connection_id
+                            .as_deref()
+                            .and_then(|id| self.connections.iter().find(|c| c.id == id))
+                            .map(|c| match c.port {
+                                Some(pt) => format!("{} :{pt}", c.name),
+                                None => c.name.clone(),
+                            })
+                            .unwrap_or_else(|| s.no_active_conn.to_string());
                         ui.label(
-                            egui::RichText::new("Pure Rust • egui/eframe")
+                            egui::RichText::new(conn_label)
+                                .monospace()
                                 .small()
                                 .color(p.on_surface_variant),
                         );
@@ -727,73 +859,7 @@ impl eframe::App for OmniDbApp {
                 });
             });
 
-        // egui_dock Tab Strip
-        egui::TopBottomPanel::top("dock_tabs")
-            .exact_height(34.0)
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    for (tab, label) in [
-                        (DockTab::QueryEditor, s.dock_query),
-                        (DockTab::LocalhostEngine, s.dock_localhost),
-                        (DockTab::ErdSqlMaker, s.dock_erd),
-                        (DockTab::MigratorDiff, s.dock_migrator),
-                    ] {
-                        let active = self.active_dock == tab;
-                        let text = if active {
-                            egui::RichText::new(label).strong().color(p.primary)
-                        } else {
-                            egui::RichText::new(label).color(p.on_surface_variant)
-                        };
-                        let btn = if active {
-                            egui::Button::new(text)
-                                .fill(p.surface_lowest)
-                                .stroke(egui::Stroke::new(1.0_f32, p.outline_variant))
-                        } else {
-                            egui::Button::new(text).fill(p.surface_low)
-                        };
-                        if ui.add(btn).clicked() {
-                            self.active_dock = tab;
-                        }
-                    }
-                });
-            });
-
-        // Native Bottom Status Bar
-        egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(28.0)
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if self.busy {
-                        ui.spinner();
-                    }
-                    let conn_label = self
-                        .selected_connection_id
-                        .as_deref()
-                        .and_then(|id| self.connections.iter().find(|c| c.id == id))
-                        .map(|c| c.name.as_str())
-                        .unwrap_or("offline");
-                    ui.colored_label(
-                        p.on_surface_variant,
-                        egui::RichText::new(format!(
-                            "omnidb-core (mpsc) • {conn_label} • kargo-billing/.env"
-                        ))
-                        .small(),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.colored_label(
-                            p.on_surface_variant,
-                            egui::RichText::new(format!(
-                                "{} • {} Snapshot",
-                                self.status_message,
-                                self.snapshots.len()
-                            ))
-                            .small(),
-                        );
-                    });
-                });
-            });
-
-        // Scrollable error console docked directly above the status bar.
+        // Scrollable error console docked at bottom.
         let mut auto_start_engine: Option<DatabaseEngine> = None;
         let mut dismiss_error = false;
         if let Some(err) = self.error_message.as_deref() {
@@ -821,10 +887,16 @@ impl eframe::App for OmniDbApp {
                 .frame(
                     egui::Frame::new()
                         .fill(p.error_container)
-                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                        .inner_margin(egui::Margin::symmetric(16, 10)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Error")
+                                .small()
+                                .strong()
+                                .color(p.on_error_container),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("×").clicked() {
                                 dismiss_error = true;
@@ -832,11 +904,14 @@ impl eframe::App for OmniDbApp {
                             if refused {
                                 if let Some(engine) = engine_to_start {
                                     let label = format!("{} {}", s.start, engine);
-                                    let btn = egui::Button::new(
-                                        egui::RichText::new(label).color(p.on_primary),
-                                    )
-                                    .fill(p.primary);
-                                    if ui.add_enabled(!self.busy, btn).clicked() {
+                                    if ui
+                                        .add_enabled(
+                                            !self.busy,
+                                            theme::primary_button(label, &p)
+                                                .min_size(egui::vec2(0.0, 26.0)),
+                                        )
+                                        .clicked()
+                                    {
                                         auto_start_engine = Some(engine);
                                     }
                                 }
@@ -867,22 +942,27 @@ impl eframe::App for OmniDbApp {
             self.send(CoreCommand::StartLocalEngine(engine));
         }
 
-        views::sidebar::show(ctx, self);
         views::sidebar::show_add_modal(ctx, self);
         views::sidebar::show_destructive_modal(ctx, self);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            match self.active_dock {
-                DockTab::QueryEditor => {
-                    views::editor::show(ui, self);
-                    ui.add_space(6.0);
-                    views::table::show(ui, self);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(egui::Margin::same(20)),
+            )
+            .show(ctx, |ui| {
+                match self.active_dock {
+                    DockTab::QueryEditor => {
+                        views::editor::show(ui, self);
+                        ui.add_space(12.0);
+                        views::table::show(ui, self);
+                    }
+                    DockTab::LocalhostEngine => views::localhost::show(ui, self),
+                    DockTab::ErdSqlMaker => views::erd::show(ui, self),
+                    DockTab::MigratorDiff => views::migrator::show(ui, self),
                 }
-                DockTab::LocalhostEngine => views::localhost::show(ui, self),
-                DockTab::ErdSqlMaker => views::erd::show(ui, self),
-                DockTab::MigratorDiff => views::migrator::show(ui, self),
-            }
-        });
+            });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

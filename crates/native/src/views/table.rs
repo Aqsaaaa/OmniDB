@@ -5,7 +5,7 @@ use egui_extras::{Column, TableBuilder};
 use omnidb_core::security::pii::MASK_PLACEHOLDER;
 use serde_json::Value;
 
-use crate::app::{CoreCommand, OmniDbApp};
+use crate::app::{CoreCommand, OmniDbApp, ResultTab};
 use crate::{i18n, theme};
 
 fn format_cell(val: &Value) -> String {
@@ -61,32 +61,235 @@ fn compare_values(a: &Value, b: &Value) -> Ordering {
         .cmp(&format_cell(b).to_lowercase())
 }
 
+fn csv_escape(val: &str) -> String {
+    if val.contains([',', '"', '\n']) {
+        format!("\"{}\"", val.replace('"', "\"\""))
+    } else {
+        val.to_string()
+    }
+}
+
+fn is_status_badge(val: &str) -> bool {
+    matches!(
+        val.to_ascii_uppercase().as_str(),
+        "ORDER_PAID" | "INVOICE_SYNC" | "SETTLED" | "ACTIVE" | "ADMIN" | "PAID"
+    )
+}
+
 pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
     let p = theme::palette(app.theme);
     let s = i18n::strings(app.locale);
     let mut run_demo = false;
+    let mut rollback_id: Option<String> = None;
 
-    let Some(result) = &app.result else {
+    let row_count = app.result.as_ref().map_or(0, |r| r.rows.len());
+    let is_connected = app
+        .selected_connection_id
+        .as_deref()
+        .is_some_and(|id| app.active_ids.contains(id));
+
+    // Segmented Result Tab Strip + Stats + Copy Buttons (matches WebGUI)
+    ui.horizontal_wrapped(|ui| {
         egui::Frame::new()
-            .fill(p.surface_lowest)
+            .fill(p.surface_low)
             .stroke(egui::Stroke::new(1.0_f32, p.outline_variant))
             .corner_radius(6)
-            .inner_margin(24)
+            .inner_margin(egui::Margin::same(3))
             .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.colored_label(p.on_surface_variant, s.no_connections);
-                    ui.add_space(8.0);
-                    let btn = egui::Button::new(
-                        egui::RichText::new(s.demo_sqlite)
-                            .strong()
-                            .color(p.on_primary),
-                    )
-                    .fill(p.primary);
-                    if ui.add_enabled(!app.busy, btn).clicked() {
-                        run_demo = true;
+                ui.horizontal(|ui| {
+                    for (tab, label) in [
+                        (ResultTab::Table, format!("{} ({row_count})", s.tab_table)),
+                        (ResultTab::Json, s.tab_json.to_string()),
+                        (ResultTab::Snapshots, s.tab_snapshots.to_string()),
+                    ] {
+                        let active = app.result_tab == tab;
+                        let btn = egui::Button::new(
+                            egui::RichText::new(label)
+                                .small()
+                                .strong()
+                                .color(if active {
+                                    p.on_surface
+                                } else {
+                                    p.on_surface_variant
+                                }),
+                        )
+                        .fill(if active {
+                            p.surface_lowest
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(4)
+                        .min_size(egui::vec2(0.0, 26.0));
+                        if ui.add(btn).clicked() {
+                            app.result_tab = tab;
+                        }
                     }
                 });
             });
+
+        if let Some(res) = &app.result {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !res.columns.is_empty() {
+                    if ui
+                        .add(
+                            theme::secondary_button(s.copy_json, &p)
+                                .min_size(egui::vec2(0.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        let json_rows: Vec<Value> = res
+                            .rows
+                            .iter()
+                            .map(|row| {
+                                let mut map = serde_json::Map::new();
+                                for (i, col) in res.columns.iter().enumerate() {
+                                    let val = row.get(i).cloned().unwrap_or(Value::Null);
+                                    map.insert(col.clone(), val);
+                                }
+                                Value::Object(map)
+                            })
+                            .collect();
+                        if let Ok(text) = serde_json::to_string_pretty(&json_rows) {
+                            ui.ctx().copy_text(text);
+                            app.notice_message = Some(s.copied.to_string());
+                        }
+                    }
+                    if ui
+                        .add(
+                            theme::secondary_button(s.copy_csv, &p)
+                                .min_size(egui::vec2(0.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        let mut lines = Vec::with_capacity(res.rows.len() + 1);
+                        lines.push(
+                            res.columns
+                                .iter()
+                                .map(|c| csv_escape(c))
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        );
+                        for row in &res.rows {
+                            lines.push(
+                                row.iter()
+                                    .map(|v| {
+                                        if v.is_null() {
+                                            String::new()
+                                        } else {
+                                            csv_escape(&format_cell(v))
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                            );
+                        }
+                        ui.ctx().copy_text(lines.join("\n"));
+                        app.notice_message = Some(s.copied.to_string());
+                    }
+                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} ms • {} {}",
+                        res.execution_time_ms,
+                        res.rows.len(),
+                        s.rows_unit
+                    ))
+                    .monospace()
+                    .small()
+                    .color(p.on_surface_variant),
+                );
+            });
+        }
+    });
+
+    ui.add_space(6.0);
+
+    // Snapshot History Tab
+    if app.result_tab == ResultTab::Snapshots {
+        theme::card_frame(&p).show(ui, |ui| {
+            if app.snapshots.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(16.0);
+                    ui.colored_label(p.on_surface_variant, s.no_snapshots);
+                    ui.add_space(16.0);
+                });
+            } else {
+                for (i, snap) in app.snapshots.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("#{}", snap.id))
+                                .monospace()
+                                .strong()
+                                .color(p.primary),
+                        );
+                        ui.strong(&snap.label);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} • {}t / {}r • {} B",
+                                snap.created_at,
+                                snap.tables_captured,
+                                snap.rows_captured,
+                                snap.size_bytes
+                            ))
+                            .monospace()
+                            .small()
+                            .color(p.on_surface_variant),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    is_connected && !app.busy,
+                                    theme::secondary_button(s.rollback, &p)
+                                        .min_size(egui::vec2(0.0, 26.0)),
+                                )
+                                .clicked()
+                            {
+                                rollback_id = Some(snap.id.clone());
+                            }
+                        });
+                    });
+                }
+            }
+        });
+        if let Some(id) = rollback_id {
+            if let Some(conn_id) = app.selected_connection_id.clone() {
+                app.send(CoreCommand::RollbackSnapshot {
+                    connection_id: conn_id,
+                    snapshot_id: id,
+                });
+            }
+        }
+        return;
+    }
+
+    let Some(result) = &app.result else {
+        theme::card_frame(&p).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(20.0);
+                ui.colored_label(
+                    p.on_surface_variant,
+                    if is_connected {
+                        s.empty_prompt
+                    } else {
+                        s.no_connections
+                    },
+                );
+                if !is_connected {
+                    ui.add_space(10.0);
+                    if ui
+                        .add_enabled(!app.busy, theme::primary_button(s.demo_sqlite, &p))
+                        .clicked()
+                    {
+                        run_demo = true;
+                    }
+                }
+                ui.add_space(20.0);
+            });
+        });
         if run_demo {
             app.send(CoreCommand::SeedDemoSqlite);
         }
@@ -96,8 +299,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
     if result.columns.is_empty() {
         egui::Frame::new()
             .fill(p.success_container)
-            .corner_radius(6)
-            .inner_margin(12)
+            .corner_radius(8)
+            .inner_margin(14)
             .show(ui, |ui| {
                 ui.colored_label(
                     p.on_success_container,
@@ -111,11 +314,50 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
     }
 
     let pii_blur = app.pii_blur;
+
+    // JSON Tree Tab
+    if app.result_tab == ResultTab::Json {
+        let json_rows: Vec<Value> = result
+            .rows
+            .iter()
+            .map(|row| {
+                let mut map = serde_json::Map::new();
+                for (i, col) in result.columns.iter().enumerate() {
+                    let raw = row.get(i).cloned().unwrap_or(Value::Null);
+                    let val = if pii_blur && result.pii_columns.contains(&i) {
+                        Value::String(mask_cell(&raw, col))
+                    } else {
+                        raw
+                    };
+                    map.insert(col.clone(), val);
+                }
+                Value::Object(map)
+            })
+            .collect();
+        let pretty = serde_json::to_string_pretty(&json_rows).unwrap_or_else(|_| "[]".into());
+        theme::card_frame(&p).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("json_tree_scroll")
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(pretty)
+                                .monospace()
+                                .small()
+                                .color(p.on_surface),
+                        )
+                        .selectable(true),
+                    );
+                });
+        });
+        return;
+    }
+
+    // Data Table Tab: full-width, non-resizable, horizontal scroll, clickable ASC/DESC headers
     let col_count = result.columns.len();
     let current_sort = app.table_sort;
     let mut toggled_col: Option<usize> = None;
 
-    // Build sorted row indices (Null values always stay last).
     let mut row_indices: Vec<usize> = (0..result.rows.len()).collect();
     if let Some((sort_col, asc)) = current_sort {
         if sort_col < col_count {
@@ -134,7 +376,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
         }
     }
 
-    // Compute natural column widths from headers + up to 200 rows.
     let mut col_widths: Vec<f32> = result
         .columns
         .iter()
@@ -158,15 +399,15 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
                     }
                 }
             }
-            ((max_chars as f32) * 8.2 + 38.0).clamp(110.0, 460.0)
+            ((max_chars as f32) * 8.4 + 42.0).clamp(115.0, 460.0)
         })
         .collect();
 
     egui::Frame::new()
         .fill(p.surface_lowest)
         .stroke(egui::Stroke::new(1.0_f32, p.outline_variant))
-        .corner_radius(6)
-        .inner_margin(6)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::same(1))
         .show(ui, |ui| {
             let avail_w = ui.available_width();
             let total_w: f32 = col_widths.iter().sum();
@@ -190,9 +431,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
                     }
 
                     builder
-                        .header(28.0, |mut header| {
+                        .header(34.0, |mut header| {
                             for (idx, col) in result.columns.iter().enumerate() {
                                 header.col(|ui| {
+                                    ui.painter().rect_filled(ui.max_rect(), 0.0, p.surface_low);
+                                    ui.add_space(10.0);
                                     let base = if result.pii_columns.contains(&idx) {
                                         format!("{col} (PII)")
                                     } else {
@@ -205,9 +448,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
                                     };
                                     let btn = egui::Button::new(
                                         egui::RichText::new(format!("{base}{indicator}"))
+                                            .monospace()
+                                            .small()
                                             .strong()
                                             .color(if indicator.is_empty() {
-                                                p.on_surface
+                                                p.on_surface_variant
                                             } else {
                                                 p.primary
                                             }),
@@ -220,30 +465,50 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
                             }
                         })
                         .body(|body| {
-                            body.rows(24.0, row_indices.len(), |mut row| {
+                            body.rows(30.0, row_indices.len(), |mut row| {
                                 let row_data = &result.rows[row_indices[row.index()]];
                                 for (idx, cell) in row_data.iter().enumerate() {
                                     row.col(|ui| {
+                                        ui.add_space(10.0);
                                         let is_pii = pii_blur && result.pii_columns.contains(&idx);
                                         if is_pii {
-                                            ui.colored_label(
-                                                p.on_surface_variant,
-                                                mask_cell(cell, &result.columns[idx]),
+                                            ui.label(
+                                                egui::RichText::new(mask_cell(
+                                                    cell,
+                                                    &result.columns[idx],
+                                                ))
+                                                .monospace()
+                                                .small()
+                                                .color(p.on_surface_variant),
                                             );
                                         } else if cell.is_null() {
-                                            ui.colored_label(
-                                                p.on_surface_variant,
-                                                egui::RichText::new("NULL").italics(),
+                                            ui.label(
+                                                egui::RichText::new("NULL")
+                                                    .monospace()
+                                                    .small()
+                                                    .italics()
+                                                    .color(p.on_surface_variant),
                                             );
                                         } else {
                                             let txt = format_cell(cell);
-                                            if matches!(
-                                                txt.as_str(),
-                                                "ORDER_PAID" | "INVOICE_SYNC" | "SETTLED"
-                                            ) {
-                                                ui.colored_label(p.success, txt);
+                                            if is_status_badge(&txt) {
+                                                theme::pill_badge(
+                                                    ui,
+                                                    &txt,
+                                                    p.success_container,
+                                                    p.on_success_container,
+                                                );
+                                            } else if cell.is_number() {
+                                                ui.label(
+                                                    egui::RichText::new(txt)
+                                                        .monospace()
+                                                        .small()
+                                                        .color(p.on_surface),
+                                                );
                                             } else {
-                                                ui.label(txt);
+                                                ui.label(
+                                                    egui::RichText::new(txt).color(p.on_surface),
+                                                );
                                             }
                                         }
                                     });

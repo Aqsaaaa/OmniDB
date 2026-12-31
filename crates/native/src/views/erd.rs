@@ -355,21 +355,23 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
     }
 
     ui.horizontal(|ui| {
-        ui.heading(s.erd_title);
+        ui.label(
+            egui::RichText::new(s.erd_title)
+                .size(16.0)
+                .strong()
+                .color(p.on_surface),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(s.export_svg).clicked() {
+            if ui.add(theme::secondary_button(s.export_svg, &p)).clicked() {
                 match export_svg(&tables, &edges, &app.erd_node_positions) {
-                    Ok(path) => app.status_message = format!("SVG exported -> {path}"),
+                    Ok(path) => {
+                        app.status_message = format!("SVG exported -> {path}");
+                        app.notice_message = Some(format!("SVG exported -> {path}"));
+                    }
                     Err(e) => app.error_message = Some(format!("SVG export failed: {e}")),
                 }
             }
-            let layout_btn = egui::Button::new(
-                egui::RichText::new(s.auto_layout)
-                    .strong()
-                    .color(p.on_primary),
-            )
-            .fill(p.primary);
-            if ui.add(layout_btn).clicked() {
+            if ui.add(theme::primary_button(s.auto_layout, &p)).clicked() {
                 app.erd_node_positions = auto_layout_positions(&tables, &edges);
                 app.status_message = "ERD auto-layout applied".to_string();
             }
@@ -666,13 +668,14 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
             let preview_sql = build_sql(app, &tables);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.monospace(&preview_sql);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&preview_sql).monospace()).wrap(),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let open_btn = egui::Button::new(
-                        egui::RichText::new(s.open_in_editor).color(p.on_primary),
-                    )
-                    .fill(p.primary);
-                    if ui.add(open_btn).clicked() {
+                    if ui
+                        .add(theme::primary_button(s.open_in_editor, &p))
+                        .clicked()
+                    {
                         app.query = preview_sql;
                         app.active_dock = DockTab::QueryEditor;
                     }
