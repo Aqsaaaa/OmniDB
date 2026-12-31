@@ -4,12 +4,19 @@ on:
   push:
     tags:
       - "v*"
+      - "[0-9]*.[0-9]*"
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
-      version:
-        description: "Release version (without leading 'v')"
+      tag:
+        description: "Release tag to build/attach installers to (e.g. 1.0 or v1.0.0)"
         required: true
-        default: "1.0.0"
+        default: "v1.0.0"
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -23,13 +30,19 @@ jobs:
     steps:
       - id: ver
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            VERSION="${{ inputs.version }}"
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            RAW_TAG="${{ github.event.release.tag_name }}"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW_TAG="${{ inputs.tag }}"
           else
-            VERSION="${GITHUB_REF_NAME#v}"
+            RAW_TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${RAW_TAG#v}"
+          if [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            VERSION="${VERSION}.0"
           fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
-          echo "tag=v${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${RAW_TAG}" >> "${GITHUB_OUTPUT}"
 
   build-web:
     runs-on: ubuntu-latest
