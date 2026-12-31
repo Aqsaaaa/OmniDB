@@ -1,3 +1,5 @@
+pub mod sqlite;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -107,6 +109,9 @@ pub trait DatabaseDriver: Send + Sync {
 
 /// Instantiate and connect a driver matching `config.engine`.
 pub async fn connect_driver(config: &ConnectionConfig) -> Result<Arc<dyn DatabaseDriver>> {
-    Err(OmniError::UnsupportedEngine(config.engine.to_string()))
+    match config.engine {
+        DatabaseEngine::Sqlite => Ok(Arc::new(sqlite::SqliteDriver::connect(config).await?)),
+        other => Err(OmniError::UnsupportedEngine(other.to_string())),
+    }
 }
 
