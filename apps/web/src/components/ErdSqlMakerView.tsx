@@ -290,10 +290,14 @@ function buildErdSvg(nodes: ErdNode[], edges: Edge[]): string {
 }
 
 export function ErdSqlMakerView({ t, schema, onOpenInEditor }: ErdSqlMakerViewProps) {
-  const tables = useMemo(
-    () => (schema?.tables.length ? schema.tables : DEMO_TABLES),
-    [schema]
-  );
+  const tables = useMemo(() => {
+    if (!schema?.tables.length) return DEMO_TABLES;
+    if (schema.database) {
+      const scoped = schema.tables.filter((tbl) => tbl.schema === schema.database);
+      if (scoped.length > 0) return scoped;
+    }
+    return schema.tables;
+  }, [schema]);
   const fkCount = useMemo(
     () =>
       tables.reduce(

@@ -216,6 +216,8 @@ pub struct OmniDbApp {
     pub connections: Vec<ConnectionConfig>,
     pub active_ids: HashSet<String>,
     pub selected_connection_id: Option<String>,
+    pub selected_table: Option<String>,
+    pub expanded_dbs: HashSet<String>,
     pub schema: Option<SchemaInfo>,
     pub query: String,
     pub result: Option<QueryResult>,
@@ -474,6 +476,8 @@ impl OmniDbApp {
             connections: Vec::new(),
             active_ids: HashSet::new(),
             selected_connection_id: None,
+            selected_table: None,
+            expanded_dbs: HashSet::new(),
             schema: None,
             query: "SELECT id, full_name, email, phone, event_type, total_idr\nFROM users\nLIMIT 25;".to_string(),
             result: None,
@@ -521,14 +525,6 @@ impl OmniDbApp {
         });
     }
 
-    pub fn active_engine(&self) -> Option<DatabaseEngine> {
-        let id = self.selected_connection_id.as_deref()?;
-        self.connections
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.engine)
-    }
-
     fn drain_events(&mut self) {
         while let Ok(event) = self.event_rx.try_recv() {
             self.busy = false;
@@ -550,6 +546,8 @@ impl OmniDbApp {
                 CoreEvent::Disconnected(id) => {
                     if self.selected_connection_id.as_deref() == Some(id.as_str()) {
                         self.selected_connection_id = None;
+                        self.selected_table = None;
+                        self.expanded_dbs.clear();
                         self.schema = None;
                     }
                     self.status_message = "disconnected".to_string();
@@ -559,6 +557,19 @@ impl OmniDbApp {
                     schema,
                 } => {
                     if self.selected_connection_id.as_deref() == Some(connection_id.as_str()) {
+                        if self.expanded_dbs.is_empty() {
+                            if let Some(active) = &schema.database {
+                                self.expanded_dbs.insert(active.clone());
+                            } else if let Some(first_with_tables) = schema
+                                .tables
+                                .iter()
+                                .find_map(|t| t.schema.clone())
+                            {
+                                self.expanded_dbs.insert(first_with_tables);
+                            } else if let Some(first_db) = schema.databases.first() {
+                                self.expanded_dbs.insert(first_db.clone());
+                            }
+                        }
                         self.schema = Some(schema);
                     }
                 }

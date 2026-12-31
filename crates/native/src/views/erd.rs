@@ -330,7 +330,20 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
         .schema
         .as_ref()
         .filter(|sc| !sc.tables.is_empty())
-        .map(|sc| sc.tables.clone())
+        .map(|sc| {
+            if let Some(active_db) = &sc.database {
+                let scoped: Vec<TableInfo> = sc
+                    .tables
+                    .iter()
+                    .filter(|t| t.schema.as_deref() == Some(active_db.as_str()))
+                    .cloned()
+                    .collect();
+                if !scoped.is_empty() {
+                    return scoped;
+                }
+            }
+            sc.tables.clone()
+        })
         .unwrap_or_else(demo_tables);
     let edges = collect_edges(&tables);
 

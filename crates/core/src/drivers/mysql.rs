@@ -294,70 +294,36 @@ impl DatabaseDriver for MySqlDriver {
 
         let active_db = self.active_database.read().await.clone();
 
-        let (table_rows, col_rows, fk_rows) = if let Some(ref db) = active_db {
-            let tables = sqlx::query(
-                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
-                 WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
-            )
-            .bind(db)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| OmniError::Query(e.to_string()))?;
+        // Fetch tables across all non-system schemas so every DB dropdown can
+        // display its table count and expand without extra round-trips.
+        let table_rows = sqlx::query(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+             ORDER BY TABLE_SCHEMA, TABLE_NAME",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| OmniError::Query(e.to_string()))?;
 
-            let cols = sqlx::query(
-                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY \
-                 FROM information_schema.COLUMNS \
-                 WHERE TABLE_SCHEMA = ? \
-                 ORDER BY TABLE_NAME, ORDINAL_POSITION",
-            )
-            .bind(db)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| OmniError::Query(e.to_string()))?;
+        let col_rows = sqlx::query(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY \
+             FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| OmniError::Query(e.to_string()))?;
 
-            let fks = sqlx::query(
-                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
-                 FROM information_schema.KEY_COLUMN_USAGE \
-                 WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL",
-            )
-            .bind(db)
-            .fetch_all(&self.pool)
-            .await
-            .unwrap_or_default();
-
-            (tables, cols, fks)
-        } else {
-            let tables = sqlx::query(
-                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
-                 WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
-                 ORDER BY TABLE_SCHEMA, TABLE_NAME",
-            )
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| OmniError::Query(e.to_string()))?;
-
-            let cols = sqlx::query(
-                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY \
-                 FROM information_schema.COLUMNS \
-                 WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
-                 ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
-            )
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| OmniError::Query(e.to_string()))?;
-
-            let fks = sqlx::query(
-                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
-                 FROM information_schema.KEY_COLUMN_USAGE \
-                 WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
-                   AND REFERENCED_TABLE_NAME IS NOT NULL",
-            )
-            .fetch_all(&self.pool)
-            .await
-            .unwrap_or_default();
-
-            (tables, cols, fks)
-        };
+        let fk_rows = sqlx::query(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
+             FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+               AND REFERENCED_TABLE_NAME IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
 
         let mut fk_map: HashMap<(String, String, String), (String, String)> = HashMap::new();
         for fk in fk_rows {

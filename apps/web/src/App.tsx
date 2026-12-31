@@ -44,6 +44,7 @@ export default function App() {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [activeIds, setActiveIds] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [schema, setSchema] = useState<SchemaInfo | null>(null);
   const [query, setQuery] = useState(
     "SELECT id, full_name, email, phone, event_type, total_idr\nFROM orders\nLIMIT 25;"
@@ -273,7 +274,10 @@ export default function App() {
     try {
       await api.disconnect(id);
       await refreshConnections();
-      if (selectedId === id) setSchema(null);
+      if (selectedId === id) {
+        setSchema(null);
+        setSelectedTable(null);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -288,6 +292,7 @@ export default function App() {
       await api.deleteConnection(id);
       if (selectedId === id) {
         setSelectedId(null);
+        setSelectedTable(null);
         setSchema(null);
         setResult(null);
       }
@@ -428,8 +433,12 @@ export default function App() {
         connections={connections}
         activeIds={activeIds}
         selectedId={selectedId}
+        selectedTable={selectedTable}
         schema={schema}
         onSelectConnection={async (id) => {
+          if (id !== selectedId) {
+            setSelectedTable(null);
+          }
           setSelectedId(id);
           if (activeIds.has(id)) await loadSchema(id);
           else setSchema(null);
@@ -454,11 +463,18 @@ export default function App() {
             }
           }
         }}
-        onPickTable={(name) => {
+        onPickTable={(tableName, dbName) => {
+          setSelectedTable(dbName ? `${dbName}.${tableName}` : tableName);
+          const isMysqlFamily =
+            selectedConn?.engine === "maria_db" || selectedConn?.engine === "my_sql";
+          const target =
+            isMysqlFamily && dbName && dbName !== schema?.database
+              ? `\`${dbName.replace(/`/g, "``")}\`.\`${tableName.replace(/`/g, "``")}\``
+              : tableName;
           const sql =
             selectedConn?.engine === "mongo_db"
-              ? JSON.stringify({ collection: name, action: "find", limit: 25 }, null, 2)
-              : `SELECT * FROM ${name} LIMIT 25;`;
+              ? JSON.stringify({ collection: tableName, action: "find", limit: 25 }, null, 2)
+              : `SELECT * FROM ${target} LIMIT 25;`;
           setQuery(sql);
           if (selectedId && isConnected) executeQueryRaw(selectedId, sql);
         }}

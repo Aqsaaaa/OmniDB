@@ -665,7 +665,14 @@ mod tests {
         let after_schema = state.list_schema("mariadb-no-db").await.unwrap();
         assert_eq!(after_schema.database.as_deref(), Some("db_penjualan"));
         assert!(after_schema.databases.contains(&"db_penjualan".to_string()));
-        assert!(after_schema.tables.iter().any(|t| t.name == "pelanggan"));
+        assert!(after_schema
+            .tables
+            .iter()
+            .any(|t| t.schema.as_deref() == Some("omnidb") && t.name == "multi_a"));
+        assert!(after_schema
+            .tables
+            .iter()
+            .any(|t| t.schema.as_deref() == Some("db_penjualan") && t.name == "pelanggan"));
 
         state.process_manager.shutdown_all().await;
         let _ = std::fs::remove_dir_all(&temp_root);

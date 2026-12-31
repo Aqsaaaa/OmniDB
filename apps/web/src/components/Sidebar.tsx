@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowLeftRight,
+  ChevronDown,
+  ChevronRight,
   Database,
   FileCode2,
   FolderOpen,
@@ -8,6 +10,7 @@ import {
   KeyRound,
   Plus,
   Server,
+  Table2,
   Terminal,
   Trash2,
 } from "lucide-react";
@@ -27,6 +30,7 @@ interface SidebarProps {
   connections: ConnectionConfig[];
   activeIds: Set<string>;
   selectedId: string | null;
+  selectedTable: string | null;
   schema: SchemaInfo | null;
   onSelectConnection: (id: string) => void;
   onConnect: (id: string) => void;
@@ -34,7 +38,7 @@ interface SidebarProps {
   onDelete: (id: string) => void;
   onOpenConnModal: () => void;
   onSelectDatabase: (db: string) => void;
-  onPickTable: (tableName: string) => void;
+  onPickTable: (tableName: string, dbName?: string) => void;
   projects: ProjectEnvConfig[];
   projectBusy: boolean;
   projectError: string | null;
@@ -83,6 +87,7 @@ export function Sidebar({
   connections,
   activeIds,
   selectedId,
+  selectedTable,
   schema,
   onSelectConnection,
   onConnect,
@@ -100,7 +105,37 @@ export function Sidebar({
   onSelectMigratorTab,
 }: SidebarProps) {
   const [scanPath, setScanPath] = useState("");
-  const selectedConn = connections.find((c) => c.id === selectedId);
+  const [expandedDbs, setExpandedDbs] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!schema) {
+      setExpandedDbs(new Set());
+      return;
+    }
+    const dbNames = Array.from(
+      new Set([
+        ...(schema.databases ?? []),
+        ...schema.tables
+          .map((tbl) => tbl.schema)
+          .filter((s): s is string => Boolean(s)),
+      ])
+    );
+    const defaultDb =
+      schema.database && dbNames.includes(schema.database)
+        ? schema.database
+        : dbNames.find((db) => schema.tables.some((tbl) => tbl.schema === db)) ??
+          dbNames[0] ??
+          schema.database ??
+          "";
+    if (defaultDb) {
+      setExpandedDbs((prev) => {
+        if (prev.has(defaultDb)) return prev;
+        const next = new Set(prev);
+        next.add(defaultDb);
+        return next;
+      });
+    }
+  }, [selectedId, schema?.database, schema?.databases?.length]);
   const fks =
     schema?.tables.flatMap((tbl) =>
       tbl.columns
@@ -272,79 +307,120 @@ export function Sidebar({
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
+
+                        {isSelected && isActive && schema && (() => {
+                          const dbList = Array.from(
+                            new Set([
+                              ...(schema.databases ?? []),
+                              ...schema.tables
+                                .map((tbl) => tbl.schema)
+                                .filter((s): s is string => Boolean(s)),
+                            ])
+                          );
+                          const effectiveDbs =
+                            dbList.length > 0
+                              ? dbList
+                              : [schema.database || conn.name];
+
+                          return (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="mt-2 flex flex-col gap-1 border-t border-omni-outline-variant pt-2"
+                            >
+                              {effectiveDbs.map((db) => {
+                                const dbTables = schema.tables.filter((tbl) =>
+                                  tbl.schema ? tbl.schema === db : effectiveDbs.length === 1
+                                );
+                                const isExpanded = expandedDbs.has(db);
+                                const isActiveDb = schema.database === db;
+
+                                return (
+                                  <div key={db} className="flex flex-col gap-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const willExpand = !isExpanded;
+                                        setExpandedDbs((prev) => {
+                                          const next = new Set(prev);
+                                          if (willExpand) next.add(db);
+                                          else next.delete(db);
+                                          return next;
+                                        });
+                                        if (
+                                          willExpand &&
+                                          (conn.engine === "maria_db" ||
+                                            conn.engine === "my_sql") &&
+                                          db !== schema.database
+                                        ) {
+                                          onSelectDatabase(db);
+                                        }
+                                      }}
+                                      className={`flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-left font-mono text-[11px] transition-colors ${
+                                        isActiveDb
+                                          ? "bg-omni-surface-variant/60 font-semibold text-omni-on-surface"
+                                          : "text-omni-on-surface-variant hover:bg-omni-surface-container hover:text-omni-on-surface"
+                                      }`}
+                                    >
+                                      <span className="flex min-w-0 items-center gap-1">
+                                        {isExpanded ? (
+                                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                                        ) : (
+                                          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                                        )}
+                                        <Database className="h-3 w-3 shrink-0 opacity-75" />
+                                        <span className="truncate">{db}</span>
+                                      </span>
+                                      <span className="shrink-0 text-[10px] tabular-nums opacity-70">
+                                        {dbTables.length}
+                                      </span>
+                                    </button>
+
+                                    {isExpanded && (
+                                      <div className="ml-2.5 flex flex-col gap-0.5 border-l border-omni-outline-variant pl-2">
+                                        {dbTables.length === 0 ? (
+                                          <span className="px-1.5 py-1 text-[10px] italic text-omni-on-surface-variant">
+                                            {t.sidebar.noTables}
+                                          </span>
+                                        ) : (
+                                          dbTables.map((tbl) => {
+                                            const tableKey = `${db}.${tbl.name}`;
+                                            const isTblSelected = selectedTable === tableKey;
+                                            return (
+                                              <button
+                                                key={tableKey}
+                                                type="button"
+                                                onClick={() => onPickTable(tbl.name, db)}
+                                                className={`flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-left font-mono text-[11px] transition-colors ${
+                                                  isTblSelected
+                                                    ? "border border-omni-primary/40 bg-omni-primary/15 font-semibold text-omni-primary"
+                                                    : "border border-transparent text-omni-on-surface-variant hover:bg-omni-surface-container hover:text-omni-on-surface"
+                                                }`}
+                                              >
+                                                <span className="flex min-w-0 items-center gap-1.5">
+                                                  <Table2 className="h-3 w-3 shrink-0 opacity-80" />
+                                                  <span className="truncate">{tbl.name}</span>
+                                                </span>
+                                                <span className="shrink-0 text-[10px] tabular-nums opacity-70">
+                                                  {tbl.columns.length}c
+                                                </span>
+                                              </button>
+                                            );
+                                          })
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </li>
                   );
                 })}
               </ul>
             )}
-
-            <div className="flex flex-col gap-2 border-t border-omni-outline-variant pt-3">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-omni-on-surface-variant">
-                {t.sidebar.tablesLabel(schema?.database || selectedConn?.name || "local")}
-              </span>
-              {schema?.databases &&
-                schema.databases.length > 0 &&
-                (selectedConn?.engine === "maria_db" ||
-                  selectedConn?.engine === "my_sql" ||
-                  schema.databases.length > 1) && (
-                  <div className="flex flex-wrap gap-1">
-                    {schema.databases.map((db) => {
-                      const isActiveDb = schema.database === db;
-                      return (
-                        <button
-                          key={db}
-                          type="button"
-                          onClick={() => onSelectDatabase(db)}
-                          className={`rounded-sm border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
-                            isActiveDb
-                              ? "border-omni-primary bg-omni-primary text-omni-on-primary"
-                              : "border-omni-outline-variant bg-omni-surface-lowest text-omni-on-surface-variant hover:text-omni-on-surface"
-                          }`}
-                        >
-                          {db}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              {!schema ? (
-                <p className="text-xs text-omni-on-surface-variant">
-                  {t.sidebar.connectToBrowse}
-                </p>
-              ) : schema.tables.length === 0 ? (
-                <p className="text-xs text-omni-on-surface-variant">
-                  {t.sidebar.noTables}
-                </p>
-              ) : (
-                <ul className="flex flex-col gap-1 font-mono text-xs">
-                  {schema.tables.map((tbl, i) => {
-                    const displayName =
-                      !schema.database && tbl.schema
-                        ? `${tbl.schema}.${tbl.name}`
-                        : tbl.name;
-                    return (
-                      <li key={`${tbl.schema ?? "default"}.${tbl.name}`}>
-                        <button
-                          type="button"
-                          onClick={() => onPickTable(displayName)}
-                          className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left transition-colors ${
-                            i === 0
-                              ? "bg-omni-surface-variant text-omni-on-surface"
-                              : "text-omni-on-surface-variant hover:bg-omni-surface-container hover:text-omni-on-surface"
-                          }`}
-                        >
-                          <span className="truncate">{displayName}</span>
-                          <span className="tabular-nums text-[11px] text-omni-on-surface-variant">
-                            {tbl.columns.length}c
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
           </>
         )}
 

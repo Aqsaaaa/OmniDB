@@ -41,154 +41,325 @@ pub fn show(ctx: &egui::Context, app: &mut OmniDbApp) {
                         ui.colored_label(p.on_surface_variant, s.no_connections);
                     } else {
                         let conns = app.connections.clone();
-                        for conn in &conns {
-                            let is_active = app.active_ids.contains(&conn.id);
-                            let is_selected =
-                                app.selected_connection_id.as_deref() == Some(conn.id.as_str());
-                            let stroke = if is_selected {
-                                egui::Stroke::new(1.5_f32, p.primary)
-                            } else {
-                                egui::Stroke::new(1.0_f32, p.outline_variant)
-                            };
-                            egui::Frame::new()
-                                .fill(p.surface_lowest)
-                                .stroke(stroke)
-                                .corner_radius(6)
-                                .inner_margin(6)
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let label = if is_active {
-                                            egui::RichText::new(&conn.name).strong()
-                                        } else {
-                                            egui::RichText::new(&conn.name)
-                                        };
-                                        if ui.selectable_label(is_selected, label).clicked() {
-                                            app.selected_connection_id = Some(conn.id.clone());
-                                            if is_active {
-                                                pending_cmd = Some(CoreCommand::RefreshSchema(
-                                                    conn.id.clone(),
-                                                ));
-                                            }
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                let port_txt = conn
-                                                    .port
-                                                    .map(|pt| format!(":{pt}"))
-                                                    .unwrap_or_else(|| ".db".to_string());
-                                                let color = if is_active {
-                                                    p.success
-                                                } else {
-                                                    p.on_surface_variant
-                                                };
-                                                ui.colored_label(
-                                                    color,
-                                                    egui::RichText::new(port_txt).small(),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    ui.horizontal(|ui| {
-                                        if is_active {
-                                            if ui.small_button(s.disconnect).clicked() {
-                                                pending_cmd =
-                                                    Some(CoreCommand::Disconnect(conn.id.clone()));
-                                            }
-                                        } else if ui.small_button(s.connect).clicked() {
-                                            app.selected_connection_id = Some(conn.id.clone());
-                                            pending_cmd =
-                                                Some(CoreCommand::Connect(conn.id.clone()));
-                                        }
-                                        if ui
-                                            .small_button(
-                                                egui::RichText::new(s.delete).color(p.error),
-                                            )
-                                            .clicked()
-                                        {
-                                            pending_cmd = Some(CoreCommand::DeleteConnection(
-                                                conn.id.clone(),
-                                            ));
-                                        }
-                                    });
-                                });
-                            ui.add_space(4.0);
-                        }
-                    }
-
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(s.schema_public)
-                                .small()
-                                .strong()
-                                .color(p.on_surface_variant),
-                        );
-                        if let Some(id) = app.selected_connection_id.clone() {
-                            if ui.small_button(s.refresh).clicked() {
-                                pending_cmd = Some(CoreCommand::RefreshSchema(id));
-                            }
-                        }
-                    });
-                    ui.add_space(2.0);
-                    let active_engine = app.active_engine();
-                    if let (Some(schema), Some(conn_id)) = (&app.schema, app.selected_connection_id.clone()) {
-                        if matches!(
-                            active_engine,
-                            Some(DatabaseEngine::MariaDb | DatabaseEngine::MySql)
-                        ) && !schema.databases.is_empty()
-                        {
-                            ui.horizontal_wrapped(|ui| {
-                                for db in &schema.databases {
-                                    let is_active_db = schema.database.as_deref() == Some(db.as_str());
-                                    let btn = if is_active_db {
-                                        egui::Button::new(
-                                            egui::RichText::new(db).small().color(p.on_primary),
-                                        )
-                                        .fill(p.primary)
+                        egui::ScrollArea::vertical()
+                            .id_salt("sidebar_tree_scroll")
+                            .show(ui, |ui| {
+                                for conn in &conns {
+                                    let is_active = app.active_ids.contains(&conn.id);
+                                    let is_selected = app.selected_connection_id.as_deref()
+                                        == Some(conn.id.as_str());
+                                    let stroke = if is_selected {
+                                        egui::Stroke::new(1.5_f32, p.primary)
                                     } else {
-                                        egui::Button::new(egui::RichText::new(db).small())
-                                            .fill(p.surface_low)
+                                        egui::Stroke::new(1.0_f32, p.outline_variant)
                                     };
-                                    if ui.add(btn).clicked() {
-                                        pending_cmd = Some(CoreCommand::RunQuery {
-                                            connection_id: conn_id.clone(),
-                                            query: format!("USE `{}`;", db.replace('`', "``")),
+                                    egui::Frame::new()
+                                        .fill(p.surface_lowest)
+                                        .stroke(stroke)
+                                        .corner_radius(6)
+                                        .inner_margin(6)
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let label = if is_active {
+                                                    egui::RichText::new(&conn.name).strong()
+                                                } else {
+                                                    egui::RichText::new(&conn.name)
+                                                };
+                                                if ui.selectable_label(is_selected, label).clicked()
+                                                {
+                                                    if !is_selected {
+                                                        app.selected_table = None;
+                                                        app.expanded_dbs.clear();
+                                                    }
+                                                    app.selected_connection_id =
+                                                        Some(conn.id.clone());
+                                                    if is_active {
+                                                        pending_cmd =
+                                                            Some(CoreCommand::RefreshSchema(
+                                                                conn.id.clone(),
+                                                            ));
+                                                    }
+                                                }
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        let port_txt = conn
+                                                            .port
+                                                            .map(|pt| format!(":{pt}"))
+                                                            .unwrap_or_else(|| ".db".to_string());
+                                                        let color = if is_active {
+                                                            p.success
+                                                        } else {
+                                                            p.on_surface_variant
+                                                        };
+                                                        ui.colored_label(
+                                                            color,
+                                                            egui::RichText::new(port_txt).small(),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.horizontal(|ui| {
+                                                if is_active {
+                                                    if ui.small_button(s.disconnect).clicked() {
+                                                        pending_cmd = Some(
+                                                            CoreCommand::Disconnect(
+                                                                conn.id.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                } else if ui.small_button(s.connect).clicked() {
+                                                    app.selected_connection_id =
+                                                        Some(conn.id.clone());
+                                                    pending_cmd = Some(CoreCommand::Connect(
+                                                        conn.id.clone(),
+                                                    ));
+                                                }
+                                                if ui
+                                                    .small_button(
+                                                        egui::RichText::new(s.delete)
+                                                            .color(p.error),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    pending_cmd = Some(
+                                                        CoreCommand::DeleteConnection(
+                                                            conn.id.clone(),
+                                                        ),
+                                                    );
+                                                }
+                                            });
+
+                                            if is_selected && is_active {
+                                                ui.separator();
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Databases")
+                                                            .small()
+                                                            .strong()
+                                                            .color(p.on_surface_variant),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui.small_button(s.refresh).clicked()
+                                                            {
+                                                                pending_cmd = Some(
+                                                                    CoreCommand::RefreshSchema(
+                                                                        conn.id.clone(),
+                                                                    ),
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+
+                                                if let Some(schema) = &app.schema {
+                                                    let mut db_list: Vec<String> = Vec::new();
+                                                    for d in &schema.databases {
+                                                        if !db_list.contains(d) {
+                                                            db_list.push(d.clone());
+                                                        }
+                                                    }
+                                                    for tbl in &schema.tables {
+                                                        if let Some(sc) = &tbl.schema {
+                                                            if !db_list.contains(sc) {
+                                                                db_list.push(sc.clone());
+                                                            }
+                                                        }
+                                                    }
+                                                    if db_list.is_empty() {
+                                                        db_list.push(
+                                                            schema
+                                                                .database
+                                                                .clone()
+                                                                .unwrap_or_else(|| {
+                                                                    conn.name.clone()
+                                                                }),
+                                                        );
+                                                    }
+
+                                                    let multi_db = db_list.len() > 1;
+                                                    for db in &db_list {
+                                                        let db_tables: Vec<_> = schema
+                                                            .tables
+                                                            .iter()
+                                                            .filter(|t| match &t.schema {
+                                                                Some(sc) => sc == db,
+                                                                None => !multi_db,
+                                                            })
+                                                            .collect();
+                                                        let is_expanded =
+                                                            app.expanded_dbs.contains(db);
+                                                        let is_active_db =
+                                                            schema.database.as_deref()
+                                                                == Some(db.as_str());
+                                                        let arrow =
+                                                            if is_expanded { "▾" } else { "▸" };
+                                                        let hdr_text = egui::RichText::new(format!(
+                                                            "{arrow} {db} ({})",
+                                                            db_tables.len()
+                                                        ))
+                                                        .small()
+                                                        .strong()
+                                                        .color(if is_active_db {
+                                                            p.primary
+                                                        } else {
+                                                            p.on_surface
+                                                        });
+                                                        if ui
+                                                            .selectable_label(
+                                                                is_active_db,
+                                                                hdr_text,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            if is_expanded {
+                                                                app.expanded_dbs.remove(db);
+                                                            } else {
+                                                                app.expanded_dbs.insert(db.clone());
+                                                                if matches!(
+                                                                    conn.engine,
+                                                                    DatabaseEngine::MariaDb
+                                                                        | DatabaseEngine::MySql
+                                                                ) && !is_active_db
+                                                                {
+                                                                    pending_cmd = Some(
+                                                                        CoreCommand::RunQuery {
+                                                                            connection_id: conn
+                                                                                .id
+                                                                                .clone(),
+                                                                            query: format!(
+                                                                                "USE `{}`;",
+                                                                                db.replace(
+                                                                                    '`', "``"
+                                                                                )
+                                                                            ),
+                                                                        },
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+
+                                                        if is_expanded {
+                                                            ui.indent(
+                                                                format!(
+                                                                    "db_indent_{}_{}",
+                                                                    conn.id, db
+                                                                ),
+                                                                |ui| {
+                                                                    if db_tables.is_empty() {
+                                                                        ui.colored_label(
+                                                                            p.on_surface_variant,
+                                                                            egui::RichText::new(
+                                                                                "(empty)",
+                                                                            )
+                                                                            .small()
+                                                                            .italics(),
+                                                                        );
+                                                                    }
+                                                                    for table in db_tables {
+                                                                        let key = format!(
+                                                                            "{db}.{}",
+                                                                            table.name
+                                                                        );
+                                                                        let is_tbl_selected = app
+                                                                            .selected_table
+                                                                            .as_deref()
+                                                                            == Some(key.as_str());
+                                                                        let lbl =
+                                                                            egui::RichText::new(
+                                                                                format!(
+                                                                                    "{} ({}c)",
+                                                                                    table.name,
+                                                                                    table
+                                                                                        .columns
+                                                                                        .len()
+                                                                                ),
+                                                                            )
+                                                                            .small()
+                                                                            .color(
+                                                                                if is_tbl_selected {
+                                                                                    p.primary
+                                                                                } else {
+                                                                                    p.on_surface
+                                                                                },
+                                                                            );
+                                                                        let lbl = if is_tbl_selected
+                                                                        {
+                                                                            lbl.strong()
+                                                                        } else {
+                                                                            lbl
+                                                                        };
+                                                                        if ui
+                                                                            .selectable_label(
+                                                                                is_tbl_selected,
+                                                                                lbl,
+                                                                            )
+                                                                            .clicked()
+                                                                        {
+                                                                            app.selected_table =
+                                                                                Some(key);
+                                                                            let is_mysql = matches!(
+                                                                                conn.engine,
+                                                                                DatabaseEngine::MariaDb
+                                                                                    | DatabaseEngine::MySql
+                                                                            );
+                                                                            let target = if is_mysql
+                                                                                && !is_active_db
+                                                                            {
+                                                                                format!(
+                                                                                    "`{}`.`{}`",
+                                                                                    db.replace(
+                                                                                        '`', "``"
+                                                                                    ),
+                                                                                    table
+                                                                                        .name
+                                                                                        .replace(
+                                                                                            '`',
+                                                                                            "``"
+                                                                                        )
+                                                                                )
+                                                                            } else {
+                                                                                table.name.clone()
+                                                                            };
+                                                                            next_query = Some(
+                                                                                match conn.engine {
+                                                                                    DatabaseEngine::MongoDb => {
+                                                                                        format!(
+                                                                                            r#"{{"collection": "{}", "action": "find", "limit": 25}}"#,
+                                                                                            table.name
+                                                                                        )
+                                                                                    }
+                                                                                    _ => format!(
+                                                                                        "SELECT * FROM {target} LIMIT 25;"
+                                                                                    ),
+                                                                                },
+                                                                            );
+                                                                            run_after_pick = true;
+                                                                        }
+                                                                    }
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+                                                } else {
+                                                    ui.colored_label(
+                                                        p.on_surface_variant,
+                                                        egui::RichText::new(s.connect_to_browse)
+                                                            .small(),
+                                                    );
+                                                }
+                                            }
                                         });
-                                    }
+                                    ui.add_space(4.0);
                                 }
                             });
-                            ui.add_space(4.0);
-                        }
                     }
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if let Some(schema) = &app.schema {
-                            for table in &schema.tables {
-                                let display_name = match (&schema.database, &table.schema) {
-                                    (None, Some(sc)) => format!("{sc}.{}", table.name),
-                                    _ => table.name.clone(),
-                                };
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        format!("{} ({}c)", display_name, table.columns.len()),
-                                    )
-                                    .clicked()
-                                {
-                                    next_query = Some(match active_engine {
-                                        Some(DatabaseEngine::MongoDb) => format!(
-                                            r#"{{"collection": "{}", "action": "find", "limit": 25}}"#,
-                                            table.name
-                                        ),
-                                        _ => format!("SELECT * FROM {} LIMIT 25;", display_name),
-                                    });
-                                    run_after_pick = true;
-                                }
-                            }
-                        } else {
-                            ui.colored_label(p.on_surface_variant, s.connect_to_browse);
-                        }
-                    });
                 }
                 DockTab::LocalhostEngine => {
                     ui.strong(s.project_autoboot);
