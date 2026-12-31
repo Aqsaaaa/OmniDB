@@ -8,8 +8,8 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow};
 use sqlx::{Column, Connection, MySqlConnection, MySqlPool, Row, TypeInfo, ValueRef};
 
 use crate::drivers::{
-    ColumnInfo, ConnectionConfig, DatabaseDriver, DatabaseEngine, QueryResult, SchemaInfo,
-    TableInfo,
+    split_sql_statements, strip_leading_sql_comments, ColumnInfo, ConnectionConfig,
+    DatabaseDriver, DatabaseEngine, QueryResult, SchemaInfo, TableInfo,
 };
 use crate::error::{OmniError, Result};
 use crate::security::pii::detect_pii_columns;
@@ -89,13 +89,69 @@ impl MySqlDriver {
 }
 
 fn is_row_returning_mysql(query: &str) -> bool {
-    let upper = query.trim_start().to_ascii_uppercase();
+    let upper = strip_leading_sql_comments(query).to_ascii_uppercase();
     upper.starts_with("SELECT")
         || upper.starts_with("SHOW")
         || upper.starts_with("DESCRIBE")
         || upper.starts_with("DESC ")
         || upper.starts_with("EXPLAIN")
         || upper.starts_with("WITH")
+}
+
+async fn execute_mysql_script(pool: &MySqlPool, query: &str) -> Result<QueryResult> {
+    let start = Instant::now();
+    let statements = split_sql_statements(query);
+    if statements.is_empty() {
+        return Ok(QueryResult::empty(0, 0));
+    }
+
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| OmniError::Connection(e.to_string()))?;
+    let mut total_affected = 0u64;
+    let mut last_result: Option<QueryResult> = None;
+
+    for stmt in statements {
+        if is_row_returning_mysql(&stmt) {
+            let rows = sqlx::Executor::fetch_all(&mut *conn, sqlx::query(&stmt))
+                .await
+                .map_err(|e| OmniError::Query(e.to_string()))?;
+
+            let columns: Vec<String> = rows
+                .first()
+                .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
+                .unwrap_or_default();
+            let pii_columns = detect_pii_columns(&columns);
+            let data_rows: Vec<Vec<Value>> = rows
+                .iter()
+                .map(|row| (0..columns.len()).map(|i| decode_cell(row, i)).collect())
+                .collect();
+
+            last_result = Some(QueryResult {
+                columns,
+                rows: data_rows,
+                affected_rows: total_affected,
+                execution_time_ms: start.elapsed().as_millis() as u64,
+                pii_columns,
+            });
+        } else {
+            let res = sqlx::Executor::execute(&mut *conn, sqlx::raw_sql(&stmt))
+                .await
+                .map_err(|e| OmniError::Query(e.to_string()))?;
+            total_affected += res.rows_affected();
+        }
+    }
+
+    let elapsed = start.elapsed().as_millis() as u64;
+    Ok(match last_result {
+        Some(mut res) => {
+            res.affected_rows = total_affected;
+            res.execution_time_ms = elapsed;
+            res
+        }
+        None => QueryResult::empty(total_affected, elapsed),
+    })
 }
 
 fn decode_cell(row: &MySqlRow, idx: usize) -> Value {
@@ -170,40 +226,7 @@ impl DatabaseDriver for MySqlDriver {
     }
 
     async fn execute_query(&self, query: &str) -> Result<QueryResult> {
-        let start = Instant::now();
-        if is_row_returning_mysql(query) {
-            let rows = sqlx::query(query)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| OmniError::Query(e.to_string()))?;
-
-            let columns: Vec<String> = rows
-                .first()
-                .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-                .unwrap_or_default();
-            let pii_columns = detect_pii_columns(&columns);
-            let data_rows: Vec<Vec<Value>> = rows
-                .iter()
-                .map(|row| (0..columns.len()).map(|i| decode_cell(row, i)).collect())
-                .collect();
-
-            Ok(QueryResult {
-                columns,
-                rows: data_rows,
-                affected_rows: 0,
-                execution_time_ms: start.elapsed().as_millis() as u64,
-                pii_columns,
-            })
-        } else {
-            let res = sqlx::query(query)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| OmniError::Query(e.to_string()))?;
-            Ok(QueryResult::empty(
-                res.rows_affected(),
-                start.elapsed().as_millis() as u64,
-            ))
-        }
+        execute_mysql_script(&self.pool, query).await
     }
 
     async fn list_schema(&self) -> Result<SchemaInfo> {

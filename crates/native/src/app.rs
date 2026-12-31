@@ -343,6 +343,19 @@ impl OmniDbApp {
                     } => match worker_state.execute_query(&connection_id, &query).await {
                         Ok(res) => {
                             let _ = event_tx.send(CoreEvent::QueryExecuted(res));
+                            let upper = query.to_ascii_uppercase();
+                            if upper.contains("CREATE ")
+                                || upper.contains("ALTER ")
+                                || upper.contains("DROP ")
+                                || upper.contains("USE ")
+                            {
+                                if let Ok(schema) = worker_state.list_schema(&connection_id).await {
+                                    let _ = event_tx.send(CoreEvent::SchemaLoaded {
+                                        connection_id,
+                                        schema,
+                                    });
+                                }
+                            }
                         }
                         Err(e) => {
                             let _ = event_tx.send(CoreEvent::Error(e.to_string()));

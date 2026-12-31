@@ -611,6 +611,20 @@ mod tests {
         assert_eq!(res.columns, vec!["ok"]);
         assert_eq!(res.rows.len(), 1);
 
+        let multi = state
+            .execute_query(
+                &started.connection.id,
+                "CREATE TABLE multi_a (id INT PRIMARY KEY, name VARCHAR(50)); \
+                 CREATE TABLE multi_b (id INT PRIMARY KEY, a_id INT); \
+                 INSERT INTO multi_a VALUES (1, 'halo'); \
+                 INSERT INTO multi_b VALUES (10, 1); \
+                 SELECT multi_a.id, multi_a.name FROM multi_a;",
+            )
+            .await
+            .unwrap();
+        assert_eq!(multi.columns, vec!["id", "name"]);
+        assert_eq!(multi.rows.len(), 1);
+
         state.process_manager.shutdown_all().await;
         let _ = std::fs::remove_dir_all(&temp_root);
     }
@@ -645,6 +659,20 @@ mod tests {
             .unwrap();
         assert_eq!(res.columns, vec!["ok"]);
         assert_eq!(res.rows.len(), 1);
+
+        let multi = state
+            .execute_query(
+                &started.connection.id,
+                "CREATE TABLE multi_a (id INT PRIMARY KEY, name VARCHAR(50)); \
+                 CREATE TABLE multi_b (id INT PRIMARY KEY, a_id INT); \
+                 INSERT INTO multi_a VALUES (1, 'halo'); \
+                 INSERT INTO multi_b VALUES (10, 1); \
+                 SELECT multi_a.id, multi_a.name FROM multi_a;",
+            )
+            .await
+            .unwrap();
+        assert_eq!(multi.columns, vec!["id", "name"]);
+        assert_eq!(multi.rows.len(), 1);
 
         state.process_manager.shutdown_all().await;
         let _ = std::fs::remove_dir_all(&temp_root);

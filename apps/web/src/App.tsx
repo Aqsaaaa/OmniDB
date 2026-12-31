@@ -167,9 +167,17 @@ export default function App() {
       // Keep server-side pii_blur false so the UI PII toggle is instant.
       const res = await api.executeQuery(connId, sql, false, autoSnapshot);
       setResult(res);
+      const upper = sql.toUpperCase();
+      const hasDdl =
+        upper.includes("CREATE ") ||
+        upper.includes("ALTER ") ||
+        upper.includes("DROP ") ||
+        upper.includes("USE ");
+      if (autoSnapshot || hasDdl) {
+        await loadSchema(connId);
+      }
       if (autoSnapshot) {
         await refreshSnapshots();
-        await loadSchema(connId);
         if (res.snapshot) {
           setNotice(t.query.snapshotCreated(res.snapshot.id));
         }

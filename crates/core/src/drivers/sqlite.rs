@@ -8,8 +8,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Column, Row, SqlitePool, TypeInfo, ValueRef};
 
 use crate::drivers::{
-    ColumnInfo, ConnectionConfig, DatabaseDriver, DatabaseEngine, QueryResult, SchemaInfo,
-    TableInfo,
+    split_sql_statements, strip_leading_sql_comments, ColumnInfo, ConnectionConfig,
+    DatabaseDriver, DatabaseEngine, QueryResult, SchemaInfo, TableInfo,
 };
 use crate::error::{OmniError, Result};
 use crate::security::pii::detect_pii_columns;
@@ -62,7 +62,7 @@ impl SqliteDriver {
 }
 
 fn is_row_returning_sql(query: &str) -> bool {
-    let trimmed = query.trim_start();
+    let trimmed = strip_leading_sql_comments(query);
     let upper = trimmed.to_ascii_uppercase();
     upper.starts_with("SELECT")
         || upper.starts_with("PRAGMA")
@@ -127,6 +127,63 @@ fn quote_sqlite_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
+async fn execute_sqlite_script(pool: &SqlitePool, query: &str) -> Result<QueryResult> {
+    let start = Instant::now();
+    let statements = split_sql_statements(query);
+    if statements.is_empty() {
+        return Ok(QueryResult::empty(0, 0));
+    }
+
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| OmniError::Connection(e.to_string()))?;
+    let mut total_affected = 0u64;
+    let mut last_result: Option<QueryResult> = None;
+
+    for stmt in statements {
+        if is_row_returning_sql(&stmt) {
+            let rows = sqlx::Executor::fetch_all(&mut *conn, sqlx::query(&stmt))
+                .await
+                .map_err(|e| OmniError::Query(e.to_string()))?;
+
+            let columns: Vec<String> = rows
+                .first()
+                .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
+                .unwrap_or_default();
+
+            let pii_columns = detect_pii_columns(&columns);
+            let data_rows: Vec<Vec<Value>> = rows
+                .iter()
+                .map(|row| (0..columns.len()).map(|i| decode_cell(row, i)).collect())
+                .collect();
+
+            last_result = Some(QueryResult {
+                columns,
+                rows: data_rows,
+                affected_rows: total_affected,
+                execution_time_ms: start.elapsed().as_millis() as u64,
+                pii_columns,
+            });
+        } else {
+            let res = sqlx::Executor::execute(&mut *conn, sqlx::raw_sql(&stmt))
+                .await
+                .map_err(|e| OmniError::Query(e.to_string()))?;
+            total_affected += res.rows_affected();
+        }
+    }
+
+    let elapsed = start.elapsed().as_millis() as u64;
+    Ok(match last_result {
+        Some(mut res) => {
+            res.affected_rows = total_affected;
+            res.execution_time_ms = elapsed;
+            res
+        }
+        None => QueryResult::empty(total_affected, elapsed),
+    })
+}
+
 #[async_trait]
 impl DatabaseDriver for SqliteDriver {
     fn engine(&self) -> DatabaseEngine {
@@ -142,41 +199,7 @@ impl DatabaseDriver for SqliteDriver {
     }
 
     async fn execute_query(&self, query: &str) -> Result<QueryResult> {
-        let start = Instant::now();
-        if is_row_returning_sql(query) {
-            let rows = sqlx::query(query)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| OmniError::Query(e.to_string()))?;
-
-            let columns: Vec<String> = rows
-                .first()
-                .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-                .unwrap_or_default();
-
-            let pii_columns = detect_pii_columns(&columns);
-            let data_rows: Vec<Vec<Value>> = rows
-                .iter()
-                .map(|row| (0..columns.len()).map(|i| decode_cell(row, i)).collect())
-                .collect();
-
-            Ok(QueryResult {
-                columns,
-                rows: data_rows,
-                affected_rows: 0,
-                execution_time_ms: start.elapsed().as_millis() as u64,
-                pii_columns,
-            })
-        } else {
-            let res = sqlx::query(query)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| OmniError::Query(e.to_string()))?;
-            Ok(QueryResult::empty(
-                res.rows_affected(),
-                start.elapsed().as_millis() as u64,
-            ))
-        }
+        execute_sqlite_script(&self.pool, query).await
     }
 
     async fn list_schema(&self) -> Result<SchemaInfo> {
@@ -306,6 +329,37 @@ mod tests {
         assert_eq!(user_id_col.foreign_key_table.as_deref(), Some("users"));
         assert_eq!(user_id_col.foreign_key_column.as_deref(), Some("id"));
 
+        driver.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn executes_multi_statement_script_in_single_call() {
+        let cfg = ConnectionConfig {
+            id: "mem-multi".into(),
+            name: "Memory Multi".into(),
+            engine: DatabaseEngine::Sqlite,
+            host: None,
+            port: None,
+            username: None,
+            password: None,
+            database: None,
+            file_path: Some(":memory:".into()),
+            uri: None,
+        };
+        let driver = SqliteDriver::connect(&cfg).await.unwrap();
+        let res = driver
+            .execute_query(
+                "CREATE TABLE a (id INTEGER PRIMARY KEY, name TEXT); \
+                 CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER); \
+                 INSERT INTO a VALUES (1, 'satu;dua'); \
+                 INSERT INTO b VALUES (10, 1); \
+                 SELECT a.id, a.name, b.id AS b_id FROM a JOIN b ON a.id = b.a_id;",
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.columns, vec!["id", "name", "b_id"]);
+        assert_eq!(res.rows, vec![vec![json!(1), json!("satu;dua"), json!(10)]]);
+        assert_eq!(res.affected_rows, 2);
         driver.close().await.unwrap();
     }
 }
