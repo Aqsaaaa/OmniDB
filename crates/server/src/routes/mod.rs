@@ -1,0 +1,285 @@
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::{header, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use omnidb_core::security::pii::MASK_PLACEHOLDER;
+use omnidb_core::{AppState, ConnectionConfig, DatabaseEngine, OmniError, QueryResult};
+use rust_embed::RustEmbed;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+#[derive(RustEmbed)]
+#[folder = "../../apps/web/dist"]
+struct WebAssets;
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route(
+            "/api/connections",
+            get(list_connections).post(create_connection),
+        )
+        .route("/api/connections/{id}", delete(delete_connection))
+        .route("/api/connections/{id}/connect", post(connect_db))
+        .route("/api/connections/{id}/disconnect", post(disconnect_db))
+        .route("/api/connections/{id}/schema", get(get_schema))
+        .route("/api/connections/{id}/query", post(run_query))
+        .route("/api/local/services", get(list_services))
+        .route("/api/local/stop/{id}", post(stop_service))
+        .route("/api/ws", get(ws_handler))
+        .fallback(static_handler)
+        .with_state(state)
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: String,
+}
+
+fn map_error(err: OmniError) -> (StatusCode, Json<ErrorBody>) {
+    let status = match err {
+        OmniError::NotFound(_) => StatusCode::NOT_FOUND,
+        OmniError::InvalidInput(_) | OmniError::UnsupportedEngine(_) => StatusCode::BAD_REQUEST,
+        OmniError::Connection(_) | OmniError::Query(_) | OmniError::Process(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        OmniError::Keyring(_) | OmniError::Download(_) | OmniError::Io(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+    (
+        status,
+        Json(ErrorBody {
+            error: err.to_string(),
+        }),
+    )
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "version": omnidb_core::VERSION
+    }))
+}
+
+#[derive(Serialize)]
+struct ConnectionsResponse {
+    connections: Vec<ConnectionConfig>,
+    active_ids: Vec<String>,
+}
+
+async fn list_connections(State(state): State<AppState>) -> Json<ConnectionsResponse> {
+    let connections = state.list_connections().await;
+    let active_ids = state.active_connection_ids().await;
+    Json(ConnectionsResponse {
+        connections,
+        active_ids,
+    })
+}
+
+#[derive(Deserialize)]
+struct CreateConnectionRequest {
+    id: Option<String>,
+    name: String,
+    engine: DatabaseEngine,
+    host: Option<String>,
+    port: Option<u16>,
+    username: Option<String>,
+    password: Option<String>,
+    database: Option<String>,
+    file_path: Option<String>,
+    uri: Option<String>,
+}
+
+async fn create_connection(
+    State(state): State<AppState>,
+    Json(req): Json<CreateConnectionRequest>,
+) -> Result<(StatusCode, Json<ConnectionConfig>), (StatusCode, Json<ErrorBody>)> {
+    let cfg = ConnectionConfig {
+        id: req
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        name: req.name,
+        engine: req.engine,
+        host: req.host,
+        port: req.port,
+        username: req.username,
+        password: req.password,
+        database: req.database,
+        file_path: req.file_path,
+        uri: req.uri,
+    };
+    let saved = state.add_connection(cfg).await.map_err(map_error)?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+async fn delete_connection(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
+    state.remove_connection(&id).await.map_err(map_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn connect_db(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorBody>)> {
+    state.connect(&id).await.map_err(map_error)?;
+    Ok(Json(json!({ "connected": true, "id": id })))
+}
+
+async fn disconnect_db(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorBody>)> {
+    state.disconnect(&id).await.map_err(map_error)?;
+    Ok(Json(json!({ "connected": false, "id": id })))
+}
+
+async fn get_schema(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorBody>)> {
+    let schema = state.list_schema(&id).await.map_err(map_error)?;
+    Ok(Json(serde_json::to_value(schema).unwrap_or(Value::Null)))
+}
+
+#[derive(Deserialize)]
+struct QueryRequest {
+    query: String,
+    #[serde(default)]
+    pii_blur: bool,
+}
+
+fn mask_result_if_requested(mut result: QueryResult, pii_blur: bool) -> QueryResult {
+    if !pii_blur || result.pii_columns.is_empty() {
+        return result;
+    }
+    for row in &mut result.rows {
+        for &col_idx in &result.pii_columns {
+            if let Some(cell) = row.get_mut(col_idx) {
+                if !cell.is_null() {
+                    *cell = Value::String(MASK_PLACEHOLDER.to_string());
+                }
+            }
+        }
+    }
+    result
+}
+
+async fn run_query(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<QueryRequest>,
+) -> Result<Json<QueryResult>, (StatusCode, Json<ErrorBody>)> {
+    let result = state.execute_query(&id, &req.query).await.map_err(map_error)?;
+    Ok(Json(mask_result_if_requested(result, req.pii_blur)))
+}
+
+async fn list_services(State(state): State<AppState>) -> Json<Value> {
+    let services = state.process_manager.list_services().await;
+    Json(serde_json::to_value(services).unwrap_or(Value::Array(vec![])))
+}
+
+async fn stop_service(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorBody>)> {
+    state
+        .process_manager
+        .stop_service(&id)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(json!({ "stopped": true, "id": id })))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WsInbound {
+    Ping,
+    Query {
+        connection_id: String,
+        query: String,
+        #[serde(default)]
+        pii_blur: bool,
+    },
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    ws.on_upgrade(move |socket| handle_ws(socket, state))
+}
+
+async fn handle_ws(mut socket: WebSocket, state: AppState) {
+    while let Some(Ok(msg)) = socket.recv().await {
+        let Message::Text(text) = msg else {
+            continue;
+        };
+        let reply = match serde_json::from_str::<WsInbound>(&text) {
+            Ok(WsInbound::Ping) => json!({ "type": "pong" }),
+            Ok(WsInbound::Query {
+                connection_id,
+                query,
+                pii_blur,
+            }) => match state.execute_query(&connection_id, &query).await {
+                Ok(res) => json!({
+                    "type": "query_result",
+                    "result": mask_result_if_requested(res, pii_blur)
+                }),
+                Err(err) => json!({ "type": "error", "error": err.to_string() }),
+            },
+            Err(err) => json!({ "type": "error", "error": format!("invalid message: {err}") }),
+        };
+        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn static_handler(uri: Uri) -> Response {
+    let raw_path = uri.path().trim_start_matches('/');
+    if raw_path.starts_with("api/") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "api route not found".to_string(),
+            }),
+        )
+            .into_response();
+    }
+
+    let path = if raw_path.is_empty() {
+        "index.html"
+    } else {
+        raw_path
+    };
+
+    if let Some(asset) = WebAssets::get(path) {
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        return (
+            [(header::CONTENT_TYPE, mime.as_ref().to_string())],
+            asset.data.into_owned(),
+        )
+            .into_response();
+    }
+
+    // SPA fallback to index.html for client-side routes.
+    if let Some(index) = WebAssets::get("index.html") {
+        return (
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string())],
+            index.data.into_owned(),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::NOT_FOUND,
+        "Web UI assets not built yet. Run `cd apps/web && npm run build`.",
+    )
+        .into_response()
+}
+
