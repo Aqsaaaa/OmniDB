@@ -219,6 +219,7 @@ pub struct OmniDbApp {
     pub schema: Option<SchemaInfo>,
     pub query: String,
     pub result: Option<QueryResult>,
+    pub table_sort: Option<(usize, bool)>,
     pub pii_blur: bool,
     pub snapshots: Vec<SnapshotMetadata>,
     pub destructive_modal: Option<DestructivePrompt>,
@@ -463,6 +464,7 @@ impl OmniDbApp {
             schema: None,
             query: "SELECT id, full_name, email, phone, event_type, total_idr\nFROM users\nLIMIT 25;".to_string(),
             result: None,
+            table_sort: None,
             pii_blur: true,
             snapshots: Vec::new(),
             destructive_modal: None,
@@ -553,6 +555,7 @@ impl OmniDbApp {
                         res.execution_time_ms,
                         res.rows.len()
                     );
+                    self.table_sort = None;
                     self.result = Some(res);
                 }
                 CoreEvent::SnapshotsUpdated(snaps) => {
@@ -577,6 +580,7 @@ impl OmniDbApp {
                         result.rows.len()
                     );
                     self.result = Some(result);
+                    self.table_sort = None;
                     self.active_dock = DockTab::QueryEditor;
                 }
                 CoreEvent::LocalEnginesUpdated(engines) => {
@@ -765,57 +769,85 @@ impl eframe::App for OmniDbApp {
                 });
             });
 
-        views::sidebar::show(ctx, self);
-        views::sidebar::show_add_modal(ctx, self);
-        views::sidebar::show_destructive_modal(ctx, self);
+        // Scrollable error console docked directly above the status bar.
+        let mut auto_start_engine: Option<DatabaseEngine> = None;
+        let mut dismiss_error = false;
+        if let Some(err) = self.error_message.as_deref() {
+            let refused = err.to_ascii_lowercase().contains("connection refused");
+            let local_conn = self
+                .selected_connection_id
+                .as_deref()
+                .and_then(|id| self.connections.iter().find(|c| c.id == id))
+                .filter(|c| {
+                    if c.engine == DatabaseEngine::Sqlite {
+                        return false;
+                    }
+                    let host = c.host.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                    let uri = c.uri.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                    host.is_empty()
+                        || host == "127.0.0.1"
+                        || host == "localhost"
+                        || uri.contains("127.0.0.1")
+                        || uri.contains("localhost")
+                });
+            let engine_to_start = local_conn.map(|c| c.engine);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let mut auto_start_engine: Option<DatabaseEngine> = None;
-            if let Some(err) = self.error_message.as_deref() {
-                let refused = err.to_ascii_lowercase().contains("connection refused");
-                let local_conn = self
-                    .selected_connection_id
-                    .as_deref()
-                    .and_then(|id| self.connections.iter().find(|c| c.id == id))
-                    .filter(|c| {
-                        if c.engine == DatabaseEngine::Sqlite {
-                            return false;
-                        }
-                        let host = c.host.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-                        let uri = c.uri.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-                        host.is_empty()
-                            || host == "127.0.0.1"
-                            || host == "localhost"
-                            || uri.contains("127.0.0.1")
-                            || uri.contains("localhost")
-                    });
-
-                egui::Frame::new()
-                    .fill(p.error_container)
-                    .corner_radius(6)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(p.on_error_container, err);
+            egui::TopBottomPanel::bottom("error_console")
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.error_container)
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").clicked() {
+                                dismiss_error = true;
+                            }
                             if refused {
-                                if let Some(conn) = local_conn {
-                                    let label = format!("{} {}", s.start, conn.engine);
+                                if let Some(engine) = engine_to_start {
+                                    let label = format!("{} {}", s.start, engine);
                                     let btn = egui::Button::new(
                                         egui::RichText::new(label).color(p.on_primary),
                                     )
                                     .fill(p.primary);
                                     if ui.add_enabled(!self.busy, btn).clicked() {
-                                        auto_start_engine = Some(conn.engine);
+                                        auto_start_engine = Some(engine);
                                     }
                                 }
                             }
                         });
                     });
-                ui.add_space(4.0);
-            }
-            if let Some(engine) = auto_start_engine {
-                self.send(CoreCommand::StartLocalEngine(engine));
-            }
+                    egui::ScrollArea::vertical()
+                        .id_salt("error_scroll")
+                        .max_height(110.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(err)
+                                        .monospace()
+                                        .small()
+                                        .color(p.on_error_container),
+                                )
+                                .wrap(),
+                            );
+                        });
+                });
+        }
+        if dismiss_error {
+            self.error_message = None;
+        }
+        if let Some(engine) = auto_start_engine {
+            self.send(CoreCommand::StartLocalEngine(engine));
+        }
+
+        views::sidebar::show(ctx, self);
+        views::sidebar::show_add_modal(ctx, self);
+        views::sidebar::show_destructive_modal(ctx, self);
+
+        egui::CentralPanel::default().show(ctx, |ui| {
             match self.active_dock {
                 DockTab::QueryEditor => {
                     views::editor::show(ui, self);
