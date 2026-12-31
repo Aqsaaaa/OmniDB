@@ -2,7 +2,10 @@ use std::collections::HashSet;
 
 use eframe::egui;
 use omnidb_core::manager::{detect_local_engines, start_local_engine, LocalEngineSummary};
-use omnidb_core::{AppState, ConnectionConfig, DatabaseEngine, QueryResult, SchemaInfo};
+use omnidb_core::{
+    detect_destructive_query, AppState, ConnectionConfig, DatabaseEngine, QueryResult,
+    RollbackReport, SchemaInfo, SnapshotMetadata,
+};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -20,29 +23,10 @@ pub enum DockTab {
 }
 
 #[derive(Debug, Clone)]
-pub struct SnapshotEntry {
-    pub id: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct DestructivePrompt {
     pub connection_id: String,
     pub query: String,
     pub badge: String,
-}
-
-pub fn detect_destructive_sql(sql: &str) -> Option<&'static str> {
-    let upper = sql.trim().to_ascii_uppercase();
-    if upper.starts_with("DROP ") {
-        Some("DROP OBJECT")
-    } else if upper.starts_with("TRUNCATE ") {
-        Some("TRUNCATE TABLE")
-    } else if upper.starts_with("DELETE FROM ") && !upper.contains("WHERE") {
-        Some("DELETE WITHOUT WHERE")
-    } else {
-        None
-    }
 }
 
 pub enum CoreCommand {
@@ -54,6 +38,19 @@ pub enum CoreCommand {
     RunQuery {
         connection_id: String,
         query: String,
+    },
+    RunQueryWithSnapshot {
+        connection_id: String,
+        query: String,
+    },
+    TakeSnapshot {
+        connection_id: String,
+        label: String,
+        sql: String,
+    },
+    RollbackSnapshot {
+        connection_id: String,
+        snapshot_id: String,
     },
     RefreshSchema(String),
     RefreshLocalEngines,
@@ -73,6 +70,8 @@ pub enum CoreEvent {
         schema: SchemaInfo,
     },
     QueryExecuted(QueryResult),
+    SnapshotsUpdated(Vec<SnapshotMetadata>),
+    SnapshotRolledBack(RollbackReport),
     DemoReady {
         connection_id: String,
         schema: SchemaInfo,
@@ -156,7 +155,7 @@ pub struct OmniDbApp {
     pub query: String,
     pub result: Option<QueryResult>,
     pub pii_blur: bool,
-    pub snapshots: Vec<SnapshotEntry>,
+    pub snapshots: Vec<SnapshotMetadata>,
     pub destructive_modal: Option<DestructivePrompt>,
     pub status_message: String,
     pub error_message: Option<String>,
@@ -268,6 +267,64 @@ impl OmniDbApp {
                             let _ = event_tx.send(CoreEvent::Error(e.to_string()));
                         }
                     },
+                    CoreCommand::RunQueryWithSnapshot {
+                        connection_id,
+                        query,
+                    } => match worker_state
+                        .execute_query_with_snapshot(&connection_id, &query, true)
+                        .await
+                    {
+                        Ok((res, _snap)) => {
+                            let snaps = worker_state.list_snapshots(None).await;
+                            let _ = event_tx.send(CoreEvent::SnapshotsUpdated(snaps));
+                            let _ = event_tx.send(CoreEvent::QueryExecuted(res));
+                            if let Ok(schema) = worker_state.list_schema(&connection_id).await {
+                                let _ = event_tx.send(CoreEvent::SchemaLoaded {
+                                    connection_id,
+                                    schema,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            let _ = event_tx.send(CoreEvent::Error(e.to_string()));
+                        }
+                    },
+                    CoreCommand::TakeSnapshot {
+                        connection_id,
+                        label,
+                        sql,
+                    } => match worker_state
+                        .create_snapshot(&connection_id, &label, &sql, None)
+                        .await
+                    {
+                        Ok(_) => {
+                            let snaps = worker_state.list_snapshots(None).await;
+                            let _ = event_tx.send(CoreEvent::SnapshotsUpdated(snaps));
+                        }
+                        Err(e) => {
+                            let _ = event_tx.send(CoreEvent::Error(e.to_string()));
+                        }
+                    },
+                    CoreCommand::RollbackSnapshot {
+                        connection_id,
+                        snapshot_id,
+                    } => match worker_state
+                        .rollback_snapshot(&connection_id, &snapshot_id)
+                        .await
+                    {
+                        Ok(report) => {
+                            let _ = event_tx.send(CoreEvent::SnapshotRolledBack(report));
+                            if let Ok(schema) = worker_state.list_schema(&connection_id).await {
+                                let _ = event_tx.send(CoreEvent::SchemaLoaded {
+                                    connection_id,
+                                    schema,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            let _ = event_tx.send(CoreEvent::Error(e.to_string()));
+                        }
+                    },
                     CoreCommand::RefreshLocalEngines => {
                         let engines = detect_local_engines(&worker_state).await;
                         let _ = event_tx.send(CoreEvent::LocalEnginesUpdated(engines));
@@ -327,16 +384,7 @@ impl OmniDbApp {
             query: "SELECT id, full_name, email, phone, event_type, total_idr\nFROM users\nLIMIT 25;".to_string(),
             result: None,
             pii_blur: true,
-            snapshots: vec![
-                SnapshotEntry {
-                    id: "snap_042".to_string(),
-                    label: "Before TRUNCATE staging_logs".to_string(),
-                },
-                SnapshotEntry {
-                    id: "snap_041".to_string(),
-                    label: "Before ALTER TABLE users".to_string(),
-                },
-            ],
+            snapshots: Vec::new(),
             destructive_modal: None,
             status_message: "omnidb-core (mpsc) • ready".to_string(),
             error_message: None,
@@ -355,19 +403,6 @@ impl OmniDbApp {
         let _ = self.cmd_tx.send(cmd);
     }
 
-    pub fn take_snapshot(&mut self, label: &str) -> String {
-        let id = format!("snap_{:03}", 41 + self.snapshots.len());
-        self.snapshots.insert(
-            0,
-            SnapshotEntry {
-                id: id.clone(),
-                label: label.to_string(),
-            },
-        );
-        self.status_message = format!("Snapshot #{id} saved");
-        id
-    }
-
     pub fn try_run_query(&mut self) {
         let Some(conn_id) = self.selected_connection_id.clone() else {
             return;
@@ -376,11 +411,11 @@ impl OmniDbApp {
         if q.is_empty() {
             return;
         }
-        if let Some(badge) = detect_destructive_sql(&q) {
+        if let Some(info) = detect_destructive_query(&q) {
             self.destructive_modal = Some(DestructivePrompt {
                 connection_id: conn_id,
                 query: q,
-                badge: badge.to_string(),
+                badge: info.badge,
             });
             return;
         }
@@ -435,6 +470,15 @@ impl OmniDbApp {
                         res.rows.len()
                     );
                     self.result = Some(res);
+                }
+                CoreEvent::SnapshotsUpdated(snaps) => {
+                    self.snapshots = snaps;
+                }
+                CoreEvent::SnapshotRolledBack(report) => {
+                    self.status_message = format!(
+                        "Rolled back #{} ({} tables, {} rows)",
+                        report.snapshot_id, report.tables_restored, report.rows_restored
+                    );
                 }
                 CoreEvent::DemoReady {
                     connection_id,

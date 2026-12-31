@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::app::OmniDbApp;
+use crate::app::{CoreCommand, OmniDbApp};
 use crate::{i18n, theme};
 
 pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
@@ -30,8 +30,20 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
                 if ui.add_enabled(can_run, run_btn).clicked() || (f5_or_cmd_enter && can_run) {
                     should_run = true;
                 }
-                if ui.button(s.take_snapshot).clicked() {
-                    app.take_snapshot("Manual snapshot");
+                if ui
+                    .add_enabled(
+                        app.selected_connection_id.is_some() && !app.busy,
+                        egui::Button::new(s.take_snapshot),
+                    )
+                    .clicked()
+                {
+                    if let Some(conn_id) = app.selected_connection_id.clone() {
+                        app.send(CoreCommand::TakeSnapshot {
+                            connection_id: conn_id,
+                            label: "Manual snapshot".to_string(),
+                            sql: app.query.clone(),
+                        });
+                    }
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -77,7 +89,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         p.on_warning_container,
-                        format!("Auto-Snapshot #{} — {}", latest.id, latest.label),
+                        format!(
+                            "Auto-Snapshot #{} — {} ({}t / {}r)",
+                            latest.id, latest.label, latest.tables_captured, latest.rows_captured
+                        ),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button(s.instant_rollback).clicked() {
@@ -89,7 +104,12 @@ pub fn show(ui: &mut egui::Ui, app: &mut OmniDbApp) {
     }
 
     if let Some(id) = rollback_id {
-        app.status_message = format!("Rollback to #{id}");
+        if let Some(conn_id) = app.selected_connection_id.clone() {
+            app.send(CoreCommand::RollbackSnapshot {
+                connection_id: conn_id,
+                snapshot_id: id,
+            });
+        }
     }
 
     ui.add_space(6.0);

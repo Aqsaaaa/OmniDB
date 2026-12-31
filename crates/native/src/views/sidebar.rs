@@ -401,10 +401,13 @@ pub fn show_destructive_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
             ui.colored_label(p.error, egui::RichText::new(s.destr_impact).small());
 
             ui.add_space(8.0);
-            for snap in app.snapshots.iter().take(2) {
+            for snap in app.snapshots.iter().take(3) {
                 ui.horizontal(|ui| {
                     ui.colored_label(p.primary, format!("#{}", snap.id));
-                    ui.label(&snap.label);
+                    ui.label(format!(
+                        "{} ({}t/{}r)",
+                        snap.label, snap.tables_captured, snap.rows_captured
+                    ));
                     if ui.small_button(s.rollback).clicked() {
                         rolled_back = Some(snap.id.clone());
                     }
@@ -432,11 +435,13 @@ pub fn show_destructive_modal(ctx: &egui::Context, app: &mut OmniDbApp) {
         app.destructive_modal = None;
     } else if let Some(id) = rolled_back {
         app.destructive_modal = None;
-        app.status_message = format!("Rollback to #{id}");
+        app.send(CoreCommand::RollbackSnapshot {
+            connection_id: prompt.connection_id,
+            snapshot_id: id,
+        });
     } else if confirm {
         app.destructive_modal = None;
-        app.take_snapshot(&format!("Auto ({})", prompt.badge));
-        app.send(CoreCommand::RunQuery {
+        app.send(CoreCommand::RunQueryWithSnapshot {
             connection_id: prompt.connection_id,
             query: prompt.query,
         });
