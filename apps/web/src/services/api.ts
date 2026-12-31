@@ -1,10 +1,12 @@
 import type {
+  ActivateProjectResult,
   ConnectionConfig,
   ConnectionsResponse,
   CreateConnectionPayload,
   DatabaseEngine,
   LocalEngineSummary,
   ManagedServiceInfo,
+  ProjectEnvConfig,
   QueryWithSnapshotResult,
   RollbackReport,
   SchemaInfo,
@@ -139,6 +141,20 @@ export const api = {
       `/api/local/stop/${encodeURIComponent(id)}`,
       { method: "POST" }
     ),
+
+  listProjects: () => request<ProjectEnvConfig[]>("/api/workspace/projects"),
+
+  scanProject: (path: string) =>
+    request<ProjectEnvConfig>("/api/workspace/scan", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+
+  activateProject: (id: string) =>
+    request<ActivateProjectResult>("/api/workspace/activate", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
 };
 
 export function connectWs(

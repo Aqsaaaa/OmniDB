@@ -6,13 +6,14 @@ import { ErdSqlMakerView } from "./components/ErdSqlMakerView";
 import { LocalhostManagerView } from "./components/LocalhostManagerView";
 import { MigratorDiffView } from "./components/MigratorDiffView";
 import { QueryWorkspaceView } from "./components/QueryWorkspaceView";
-import { Sidebar, type BootProject } from "./components/Sidebar";
+import { Sidebar } from "./components/Sidebar";
 import { TRANSLATIONS, loadLocale, saveLocale, type Locale } from "./i18n";
 import { api } from "./services/api";
 import type {
   ActiveSection,
   ConnectionConfig,
   CreateConnectionPayload,
+  ProjectEnvConfig,
   QueryResult,
   SchemaInfo,
   SnapshotMetadata,
@@ -23,30 +24,6 @@ import { detectDestructiveSql, type DestructiveReason } from "./utils/pii";
 type ThemeMode = "light" | "dark";
 
 const THEME_KEY = "omnidb-theme";
-
-const INITIAL_PROJECTS: BootProject[] = [
-  {
-    id: "kargo",
-    name: "kargo-billing",
-    envPath: "/srv/kargo-billing/.env",
-    engineLabel: "PostgreSQL 16.4 :5432",
-    active: true,
-  },
-  {
-    id: "toko",
-    name: "toko-legacy",
-    envPath: "/srv/toko-legacy/.env",
-    engineLabel: "MariaDB 11.4 :3306",
-    active: false,
-  },
-  {
-    id: "auth",
-    name: "auth-service",
-    envPath: "/srv/auth-service/.env",
-    engineLabel: "MongoDB 7.0 :27017",
-    active: false,
-  },
-];
 
 export default function App() {
   const [locale, setLocale] = useState<Locale>(loadLocale);
@@ -78,7 +55,9 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [connModalOpen, setConnModalOpen] = useState(false);
-  const [projects, setProjects] = useState<BootProject[]>(INITIAL_PROJECTS);
+  const [projects, setProjects] = useState<ProjectEnvConfig[]>([]);
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectError, setProjectError] = useState<string | null>(null);
   const [snapshots, setSnapshots] = useState<SnapshotMetadata[]>([]);
   const [pendingDestructive, setPendingDestructive] = useState<{
     sql: string;
@@ -101,7 +80,7 @@ export default function App() {
 
   const selectedConn = connections.find((c) => c.id === selectedId);
   const isConnected = selectedId ? activeIds.has(selectedId) : false;
-  const activeProject = projects.find((p) => p.active) ?? projects[0];
+  const activeProject = projects.find((p) => p.active) ?? null;
 
   const refreshConnections = useCallback(async () => {
     const data = await api.listConnections();
@@ -127,10 +106,52 @@ export default function App() {
     }
   }, []);
 
+  const refreshProjects = useCallback(async () => {
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+    } catch {
+      // ignore initial workspace project list error
+    }
+  }, []);
+
   useEffect(() => {
     refreshConnections().catch((err) => setError(String(err)));
     refreshSnapshots();
-  }, [refreshConnections, refreshSnapshots]);
+    refreshProjects();
+  }, [refreshConnections, refreshSnapshots, refreshProjects]);
+
+  const handleScanProject = async (path: string) => {
+    setProjectBusy(true);
+    setProjectError(null);
+    try {
+      await api.scanProject(path);
+      await refreshProjects();
+    } catch (err) {
+      setProjectError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const handleActivateProject = async (id: string) => {
+    setProjectBusy(true);
+    setProjectError(null);
+    try {
+      const res = await api.activateProject(id);
+      await refreshProjects();
+      await refreshConnections();
+      setSelectedId(res.started.connection.id);
+      if (res.started.connected) {
+        await loadSchema(res.started.connection.id);
+      }
+      setNotice(t.sidebar.projectActivated(res.project.project_name));
+    } catch (err) {
+      setProjectError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProjectBusy(false);
+    }
+  };
 
   const nextSnapId = `snap_${String(snapshots.length + 1).padStart(3, "0")}`;
 
@@ -371,9 +392,10 @@ export default function App() {
           if (selectedId && isConnected) executeQueryRaw(selectedId, sql);
         }}
         projects={projects}
-        onActivateProject={(id) =>
-          setProjects((prev) => prev.map((p) => ({ ...p, active: p.id === id })))
-        }
+        projectBusy={projectBusy}
+        projectError={projectError}
+        onScanProject={handleScanProject}
+        onActivateProject={handleActivateProject}
         migratorTab={migratorTab}
         onSelectMigratorTab={setMigratorTab}
       />
@@ -385,9 +407,11 @@ export default function App() {
             <h1 className="truncate font-headline text-[15px] font-semibold text-omni-on-surface">
               {sectionTitle}
             </h1>
-            <span className="hidden rounded-sm bg-omni-success-container px-2 py-0.5 font-mono text-[11px] font-semibold text-omni-on-success-container sm:inline-flex">
-              {activeProject.name}/.env
-            </span>
+            {activeProject && (
+              <span className="hidden rounded-sm bg-omni-success-container px-2 py-0.5 font-mono text-[11px] font-semibold text-omni-on-success-container sm:inline-flex">
+                {activeProject.project_name}/.env
+              </span>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2.5">

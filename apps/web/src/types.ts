@@ -114,3 +114,21 @@ export interface RollbackReport {
 export interface QueryWithSnapshotResult extends QueryResult {
   snapshot?: SnapshotMetadata;
 }
+
+export interface ProjectEnvConfig {
+  id: string;
+  project_name: string;
+  project_dir: string;
+  env_path: string;
+  engine: DatabaseEngine;
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  active: boolean;
+}
+
+export interface ActivateProjectResult {
+  project: ProjectEnvConfig;
+  started: StartedLocalEngine;
+}

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   ArrowLeftRight,
   Database,
@@ -11,15 +12,13 @@ import {
   Trash2,
 } from "lucide-react";
 import type { Dictionary } from "../i18n";
-import type { ActiveSection, ConnectionConfig, SchemaInfo } from "../types";
-
-export interface BootProject {
-  id: string;
-  name: string;
-  envPath: string;
-  engineLabel: string;
-  active: boolean;
-}
+import type {
+  ActiveSection,
+  ConnectionConfig,
+  DatabaseEngine,
+  ProjectEnvConfig,
+  SchemaInfo,
+} from "../types";
 
 interface SidebarProps {
   t: Dictionary;
@@ -35,10 +34,29 @@ interface SidebarProps {
   onDelete: (id: string) => void;
   onOpenConnModal: () => void;
   onPickTable: (tableName: string) => void;
-  projects: BootProject[];
+  projects: ProjectEnvConfig[];
+  projectBusy: boolean;
+  projectError: string | null;
+  onScanProject: (path: string) => void;
   onActivateProject: (id: string) => void;
   migratorTab: "export" | "diff";
   onSelectMigratorTab: (tab: "export" | "diff") => void;
+}
+
+function projectEngineLabel(engine: DatabaseEngine, port: number): string {
+  const portPart = port > 0 ? ` :${port}` : "";
+  switch (engine) {
+    case "postgres":
+      return `PostgreSQL${portPart}`;
+    case "maria_db":
+      return `MariaDB${portPart}`;
+    case "my_sql":
+      return `MySQL${portPart}`;
+    case "mongo_db":
+      return `MongoDB${portPart}`;
+    case "sqlite":
+      return "SQLite";
+  }
 }
 
 function engineMetaLabel(conn: ConnectionConfig): string {
@@ -72,10 +90,14 @@ export function Sidebar({
   onOpenConnModal,
   onPickTable,
   projects,
+  projectBusy,
+  projectError,
+  onScanProject,
   onActivateProject,
   migratorTab,
   onSelectMigratorTab,
 }: SidebarProps) {
+  const [scanPath, setScanPath] = useState("");
   const selectedConn = connections.find((c) => c.id === selectedId);
   const fks =
     schema?.tables.flatMap((tbl) =>
@@ -306,42 +328,79 @@ export function Sidebar({
             <p className="text-xs text-omni-on-surface-variant">
               {t.sidebar.autoBootDesc}
             </p>
-            <ul className="flex flex-col gap-2">
-              {projects.map((proj) => (
-                <li key={proj.id}>
-                  <button
-                    type="button"
-                    onClick={() => onActivateProject(proj.id)}
-                    className={`flex w-full flex-col gap-1 rounded-md border p-2.5 text-left transition-colors ${
-                      proj.active
-                        ? "border-omni-primary bg-omni-surface-lowest"
-                        : "border-omni-outline-variant bg-omni-surface-lowest hover:bg-omni-surface-container"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs text-omni-on-surface">
-                        {proj.name}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (scanPath.trim()) {
+                  onScanProject(scanPath.trim());
+                }
+              }}
+              className="flex flex-col gap-1.5"
+            >
+              <input
+                type="text"
+                value={scanPath}
+                onChange={(e) => setScanPath(e.target.value)}
+                placeholder={t.sidebar.scanPathPlaceholder}
+                className="w-full rounded-md border border-omni-outline-variant bg-omni-surface-lowest px-2.5 py-1.5 font-mono text-[11px] text-omni-on-surface outline-none focus:border-omni-primary"
+              />
+              <button
+                type="submit"
+                disabled={projectBusy || !scanPath.trim()}
+                className="w-full rounded-md bg-omni-primary px-2.5 py-1.5 text-xs font-semibold text-omni-on-primary hover:bg-omni-primary-hover disabled:opacity-50"
+              >
+                {projectBusy ? t.sidebar.scanning : t.sidebar.scanEnvBtn}
+              </button>
+            </form>
+            {projectError && (
+              <p className="rounded-md border border-omni-error/40 bg-omni-error-container px-2.5 py-1.5 text-[11px] text-omni-on-error-container">
+                {projectError}
+              </p>
+            )}
+            {projects.length === 0 ? (
+              <p className="rounded-md border border-dashed border-omni-outline-variant p-2.5 text-xs text-omni-on-surface-variant">
+                {t.sidebar.noProjects}
+              </p>
+            ) : (
+              <ul className="flex flex-col gap-2">
+                {projects.map((proj) => (
+                  <li key={proj.id}>
+                    <button
+                      type="button"
+                      disabled={projectBusy}
+                      onClick={() => onActivateProject(proj.id)}
+                      className={`flex w-full flex-col gap-1 rounded-md border p-2.5 text-left transition-colors disabled:opacity-60 ${
+                        proj.active
+                          ? "border-omni-primary bg-omni-surface-lowest"
+                          : "border-omni-outline-variant bg-omni-surface-lowest hover:bg-omni-surface-container"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate font-mono text-xs text-omni-on-surface">
+                          {proj.project_name}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-sm px-1.5 py-0.5 text-[10px] font-semibold ${
+                            proj.active
+                              ? "bg-omni-success-container text-omni-on-success-container"
+                              : "bg-omni-surface-container text-omni-on-surface-variant"
+                          }`}
+                        >
+                          {proj.active ? t.sidebar.statusActive : t.sidebar.statusSleep}
+                        </span>
+                      </div>
+                      <span className="truncate font-mono text-[11px] text-omni-on-surface-variant">
+                        {proj.env_path}
                       </span>
-                      <span
-                        className={`rounded-sm px-1.5 py-0.5 text-[10px] font-semibold ${
-                          proj.active
-                            ? "bg-omni-success-container text-omni-on-success-container"
-                            : "bg-omni-surface-container text-omni-on-surface-variant"
-                        }`}
-                      >
-                        {proj.active ? t.sidebar.statusActive : t.sidebar.statusSleep}
+                      <span className="text-[11px] text-omni-on-surface-variant">
+                        {projectEngineLabel(proj.engine, proj.port)}
+                        {proj.database ? ` • ${proj.database}` : ""}
                       </span>
-                    </div>
-                    <span className="truncate font-mono text-[11px] text-omni-on-surface-variant">
-                      {proj.envPath}
-                    </span>
-                    <span className="text-[11px] text-omni-on-surface-variant">
-                      {proj.engineLabel}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </>
         )}
 

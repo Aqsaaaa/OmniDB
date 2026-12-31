@@ -50,6 +50,11 @@ export interface Dictionary {
     autoBootDesc: string;
     statusActive: string;
     statusSleep: string;
+    scanPathPlaceholder: string;
+    scanEnvBtn: string;
+    scanning: string;
+    noProjects: string;
+    projectActivated: (name: string) => string;
     schemaRelations: string;
     detectedFks: string;
     migrationPipeline: string;
@@ -121,6 +126,8 @@ export interface Dictionary {
   };
   erd: {
     autoLayout: string;
+    layoutLr: string;
+    layoutTb: string;
     exportSvg: string;
     exportPng: string;
     stats: (entities: number, fks: number) => string;
@@ -130,9 +137,16 @@ export interface Dictionary {
     copySql: string;
     openInEditor: string;
     copiedSql: string;
+    modeSelect: string;
+    modeCreate: string;
     selectCols: string;
     joinClause: string;
     whereClause: string;
+    groupByClause: string;
+    orderByClause: string;
+    limitClause: string;
+    tableName: string;
+    addColumn: string;
     includeJoin: string;
     noEntities: string;
   };
@@ -231,6 +245,11 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
         "Otomatis menyalakan DB proyek aktif dan menidurkan instance proyek lama.",
       statusActive: "Aktif",
       statusSleep: "Tidur",
+      scanPathPlaceholder: "/path/ke/proyek",
+      scanEnvBtn: "Pindai .env",
+      scanning: "Memindai...",
+      noProjects: "Belum ada proyek dipindai. Masukkan path folder berisi .env.",
+      projectActivated: (name) => `Proyek ${name} aktif & DB lokal berjalan.`,
       schemaRelations: "Skema & Relasi",
       detectedFks: "Foreign Key Terdeteksi",
       migrationPipeline: "Pipeline Migrasi",
@@ -305,6 +324,8 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     erd: {
       autoLayout: "Auto-Layout Rapi (Dagre)",
+      layoutLr: "Dagre LR",
+      layoutTb: "Dagre TB",
       exportSvg: "Export SVG",
       exportPng: "Export PNG",
       stats: (e, f) => `Anti-tumpuk aktif • ${e} Entitas • ${f} Relasi FK`,
@@ -314,9 +335,16 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       copySql: "Salin SQL",
       openInEditor: "Buka di Editor",
       copiedSql: "SQL disalin!",
+      modeSelect: "SELECT",
+      modeCreate: "CREATE TABLE",
       selectCols: "SELECT",
       joinClause: "JOIN",
       whereClause: "WHERE",
+      groupByClause: "GROUP BY",
+      orderByClause: "ORDER BY",
+      limitClause: "LIMIT",
+      tableName: "Nama Tabel",
+      addColumn: "+ Kolom",
       includeJoin: "Sertakan Relasi FK",
       noEntities: "Tidak ada tabel untuk ditampilkan.",
     },
@@ -419,6 +447,11 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
         "Automatically starts the active project DB and puts older instances to sleep.",
       statusActive: "Active",
       statusSleep: "Sleeping",
+      scanPathPlaceholder: "/path/to/project",
+      scanEnvBtn: "Scan .env",
+      scanning: "Scanning...",
+      noProjects: "No projects scanned yet. Enter a folder path containing .env.",
+      projectActivated: (name) => `Project ${name} active & local DB running.`,
       schemaRelations: "Schema & Relations",
       detectedFks: "Detected Foreign Keys",
       migrationPipeline: "Migration Pipeline",
@@ -493,6 +526,8 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     },
     erd: {
       autoLayout: "Auto-Layout (Dagre)",
+      layoutLr: "Dagre LR",
+      layoutTb: "Dagre TB",
       exportSvg: "Export SVG",
       exportPng: "Export PNG",
       stats: (e, f) => `Anti-overlap active • ${e} Entities • ${f} FK Relations`,
@@ -502,9 +537,16 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       copySql: "Copy SQL",
       openInEditor: "Open in Editor",
       copiedSql: "SQL copied!",
+      modeSelect: "SELECT",
+      modeCreate: "CREATE TABLE",
       selectCols: "SELECT",
       joinClause: "JOIN",
       whereClause: "WHERE",
+      groupByClause: "GROUP BY",
+      orderByClause: "ORDER BY",
+      limitClause: "LIMIT",
+      tableName: "Table Name",
+      addColumn: "+ Column",
       includeJoin: "Include FK Join",
       noEntities: "No tables available to render.",
     },

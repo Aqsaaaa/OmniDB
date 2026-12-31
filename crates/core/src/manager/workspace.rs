@@ -492,3 +492,4 @@ DB_PASSWORD=supersecret
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
