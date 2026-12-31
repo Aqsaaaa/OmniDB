@@ -340,9 +340,8 @@ FLUSH PRIVILEGES;\n";
 
             let svc = state
                 .process_manager
-                .start_service(&service_id, DatabaseEngine::MariaDb, &bin, &args, 0, Some(data_dir))
+                .start_service(&service_id, DatabaseEngine::MariaDb, &bin, &args, port, Some(data_dir))
                 .await?;
-            let svc = ManagedServiceInfo { port, ..svc };
 
             wait_for_tcp_or_exit(state, &service_id, port, &log_path, Duration::from_secs(15))
                 .await?;
@@ -439,9 +438,8 @@ FLUSH PRIVILEGES;\n";
 
             let svc = state
                 .process_manager
-                .start_service(&service_id, DatabaseEngine::Postgres, &bin, &args, 0, Some(data_dir))
+                .start_service(&service_id, DatabaseEngine::Postgres, &bin, &args, port, Some(data_dir))
                 .await?;
-            let svc = ManagedServiceInfo { port, ..svc };
 
             wait_for_tcp_or_exit(state, &service_id, port, &log_path, Duration::from_secs(15))
                 .await?;
@@ -469,6 +467,39 @@ FLUSH PRIVILEGES;\n";
             let data_dir = data_root.join("mongodb");
             std::fs::create_dir_all(&data_dir)?;
             let log_path = data_dir.join("server.log");
+
+            if let Some(existing) = state
+                .process_manager
+                .list_services()
+                .await
+                .into_iter()
+                .find(|s| s.id == service_id && s.status == ServiceStatus::Running)
+            {
+                let conn = ConnectionConfig {
+                    id: service_id.clone(),
+                    name: "local_mongodb".to_string(),
+                    engine: DatabaseEngine::MongoDb,
+                    host: Some("127.0.0.1".to_string()),
+                    port: Some(existing.port),
+                    username: None,
+                    password: None,
+                    database: Some("admin".to_string()),
+                    file_path: None,
+                    uri: None,
+                };
+                let connected = if auto_connect {
+                    state.add_connection(conn.clone()).await?;
+                    state.connect(&conn.id).await.is_ok()
+                } else {
+                    false
+                };
+                return Ok(StartedLocalEngine {
+                    service: existing,
+                    connection: conn,
+                    connected,
+                });
+            }
+
             let port = find_available_port(preferred_port.unwrap_or(27017), 50)?;
             let args = vec![
                 "--dbpath".to_string(),
@@ -483,9 +514,8 @@ FLUSH PRIVILEGES;\n";
 
             let svc = state
                 .process_manager
-                .start_service(&service_id, DatabaseEngine::MongoDb, &bin, &args, 0, Some(data_dir))
+                .start_service(&service_id, DatabaseEngine::MongoDb, &bin, &args, port, Some(data_dir))
                 .await?;
-            let svc = ManagedServiceInfo { port, ..svc };
 
             wait_for_tcp_or_exit(state, &service_id, port, &log_path, Duration::from_secs(15))
                 .await?;
@@ -563,6 +593,14 @@ mod tests {
             .await
             .unwrap();
         assert!(started.connected);
+        assert!(started.service.port > 0);
+
+        let reused = start_local_engine_in(&state, DatabaseEngine::MariaDb, Some(33306), true, &temp_root)
+            .await
+            .unwrap();
+        assert_eq!(reused.service.port, started.service.port);
+        assert!(reused.service.port > 0);
+        assert!(reused.connected);
 
         let res = state
             .execute_query(&started.connection.id, "SELECT 1 AS ok")
@@ -590,6 +628,14 @@ mod tests {
             .await
             .unwrap();
         assert!(started.connected);
+        assert!(started.service.port > 0);
+
+        let reused = start_local_engine_in(&state, DatabaseEngine::Postgres, Some(35432), true, &temp_root)
+            .await
+            .unwrap();
+        assert_eq!(reused.service.port, started.service.port);
+        assert!(reused.service.port > 0);
+        assert!(reused.connected);
 
         let res = state
             .execute_query(&started.connection.id, "SELECT 1 AS ok")

@@ -128,6 +128,7 @@ pub enum CoreEvent {
         active_ids: HashSet<String>,
     },
     Connected(String),
+    Selected(String),
     Disconnected(String),
     SchemaLoaded {
         connection_id: String,
@@ -248,14 +249,22 @@ impl OmniDbApp {
                     CoreCommand::AddConnection(cfg) => match worker_state.add_connection(cfg).await
                     {
                         Ok(saved) => {
-                            let _ = worker_state.connect(&saved.id).await;
+                            let connect_res = worker_state.connect(&saved.id).await;
                             send_snapshot(&worker_state, &event_tx).await;
-                            let _ = event_tx.send(CoreEvent::Connected(saved.id.clone()));
-                            if let Ok(schema) = worker_state.list_schema(&saved.id).await {
-                                let _ = event_tx.send(CoreEvent::SchemaLoaded {
-                                    connection_id: saved.id,
-                                    schema,
-                                });
+                            match connect_res {
+                                Ok(()) => {
+                                    let _ = event_tx.send(CoreEvent::Connected(saved.id.clone()));
+                                    if let Ok(schema) = worker_state.list_schema(&saved.id).await {
+                                        let _ = event_tx.send(CoreEvent::SchemaLoaded {
+                                            connection_id: saved.id,
+                                            schema,
+                                        });
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = event_tx.send(CoreEvent::Selected(saved.id));
+                                    let _ = event_tx.send(CoreEvent::Error(e.to_string()));
+                                }
                             }
                         }
                         Err(e) => {
@@ -514,6 +523,9 @@ impl OmniDbApp {
                     self.selected_connection_id = Some(id);
                     self.status_message = "connected".to_string();
                 }
+                CoreEvent::Selected(id) => {
+                    self.selected_connection_id = Some(id);
+                }
                 CoreEvent::Disconnected(id) => {
                     if self.selected_connection_id.as_deref() == Some(id.as_str()) {
                         self.selected_connection_id = None;
@@ -752,9 +764,51 @@ impl eframe::App for OmniDbApp {
         views::sidebar::show_destructive_modal(ctx, self);
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            let mut auto_start_engine: Option<DatabaseEngine> = None;
             if let Some(err) = self.error_message.as_deref() {
-                ui.colored_label(p.error, err);
+                let refused = err.to_ascii_lowercase().contains("connection refused");
+                let local_conn = self
+                    .selected_connection_id
+                    .as_deref()
+                    .and_then(|id| self.connections.iter().find(|c| c.id == id))
+                    .filter(|c| {
+                        if c.engine == DatabaseEngine::Sqlite {
+                            return false;
+                        }
+                        let host = c.host.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                        let uri = c.uri.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                        host.is_empty()
+                            || host == "127.0.0.1"
+                            || host == "localhost"
+                            || uri.contains("127.0.0.1")
+                            || uri.contains("localhost")
+                    });
+
+                egui::Frame::new()
+                    .fill(p.error_container)
+                    .corner_radius(6)
+                    .inner_margin(8)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(p.on_error_container, err);
+                            if refused {
+                                if let Some(conn) = local_conn {
+                                    let label = format!("{} {}", s.start, conn.engine);
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(label).color(p.on_primary),
+                                    )
+                                    .fill(p.primary);
+                                    if ui.add_enabled(!self.busy, btn).clicked() {
+                                        auto_start_engine = Some(conn.engine);
+                                    }
+                                }
+                            }
+                        });
+                    });
                 ui.add_space(4.0);
+            }
+            if let Some(engine) = auto_start_engine {
+                self.send(CoreCommand::StartLocalEngine(engine));
             }
             match self.active_dock {
                 DockTab::QueryEditor => {

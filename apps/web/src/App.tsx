@@ -349,9 +349,56 @@ export default function App() {
     if (started.connected) {
       await loadSchema(started.connection.id);
       setActiveSection("query");
+      setError(null);
       setNotice(
         `${started.connection.name} (127.0.0.1:${started.service.port}) connected!`
       );
+    }
+  };
+
+  const selectedHost = (selectedConn?.host ?? "").trim().toLowerCase();
+  const selectedUri = (selectedConn?.uri ?? "").trim().toLowerCase();
+  const canAutoStartLocal =
+    selectedConn !== undefined &&
+    selectedConn.engine !== "sqlite" &&
+    error !== null &&
+    error.toLowerCase().includes("connection refused") &&
+    (selectedHost === "" ||
+      selectedHost === "127.0.0.1" ||
+      selectedHost === "localhost" ||
+      selectedUri.includes("127.0.0.1") ||
+      selectedUri.includes("localhost"));
+
+  const engineDisplayName = (eng: ConnectionConfig["engine"]) => {
+    switch (eng) {
+      case "postgres":
+        return "PostgreSQL";
+      case "maria_db":
+        return "MariaDB";
+      case "my_sql":
+        return "MySQL";
+      case "mongo_db":
+        return "MongoDB";
+      case "sqlite":
+        return "SQLite";
+    }
+  };
+
+  const handleAutoStartSelectedLocal = async () => {
+    if (!selectedConn || selectedConn.engine === "sqlite") return;
+    setBusy(true);
+    setError(null);
+    try {
+      const started = await api.startLocalEngine(
+        selectedConn.engine,
+        selectedConn.port ?? undefined,
+        true
+      );
+      await handleLocalEngineConnected(started);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -486,6 +533,8 @@ export default function App() {
               snapshots={snapshots}
               error={error}
               notice={notice}
+              onAutoStartLocal={canAutoStartLocal ? handleAutoStartSelectedLocal : undefined}
+              autoStartLabel={selectedConn ? engineDisplayName(selectedConn.engine) : undefined}
             />
           )}
           {activeSection === "localhost" && (

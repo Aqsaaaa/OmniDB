@@ -98,6 +98,8 @@ impl ProcessManager {
 
         let port = if preferred_port == 0 {
             0
+        } else if is_port_available(preferred_port) {
+            preferred_port
         } else {
             find_available_port(preferred_port, 50)?
         };

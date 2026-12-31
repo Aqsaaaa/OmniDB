@@ -102,8 +102,14 @@ export function ConnectionModal({
     }
   };
 
+  const trimmedHost = host.trim().toLowerCase();
+  const trimmedUri = uri.trim().toLowerCase();
   const isLocalHost =
-    host.trim() === "127.0.0.1" || host.trim().toLowerCase() === "localhost";
+    trimmedHost === "" ||
+    trimmedHost === "127.0.0.1" ||
+    trimmedHost === "localhost" ||
+    trimmedUri.includes("127.0.0.1") ||
+    trimmedUri.includes("localhost");
   const showAutoStart =
     engine !== "sqlite" &&
     isLocalHost &&

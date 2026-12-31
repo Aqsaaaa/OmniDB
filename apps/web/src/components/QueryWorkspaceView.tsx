@@ -35,6 +35,8 @@ interface QueryWorkspaceViewProps {
   snapshots: SnapshotMetadata[];
   error: string | null;
   notice: string | null;
+  onAutoStartLocal?: () => void;
+  autoStartLabel?: string;
 }
 
 function csvEscape(val: unknown): string {
@@ -61,6 +63,8 @@ export function QueryWorkspaceView({
   snapshots,
   error,
   notice,
+  onAutoStartLocal,
+  autoStartLabel,
 }: QueryWorkspaceViewProps) {
   const [resultTab, setResultTab] = useState<"table" | "json" | "snapshots">("table");
   const [copied, setCopied] = useState<"csv" | "json" | null>(null);
@@ -179,8 +183,24 @@ export function QueryWorkspaceView({
       )}
 
       {error && (
-        <div className="rounded-md bg-omni-error-container px-4 py-2 text-xs font-medium text-omni-on-error-container">
-          {error}
+        <div className="flex flex-col gap-2 rounded-md bg-omni-error-container px-4 py-2 text-xs font-medium text-omni-on-error-container">
+          <span className="whitespace-pre-wrap">{error}</span>
+          {onAutoStartLocal && autoStartLabel && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-omni-error/20 pt-2">
+              <span>{t.connModal.autoStartPrompt(autoStartLabel)}</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onAutoStartLocal}
+                className="inline-flex items-center gap-1.5 rounded-md bg-omni-primary px-3 py-1.5 text-xs font-semibold text-omni-on-primary hover:bg-omni-primary-hover disabled:opacity-50"
+              >
+                <Play className="h-3 w-3 fill-current" />
+                {busy
+                  ? t.connModal.startingBtn
+                  : t.connModal.autoStartBtn(autoStartLabel)}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
