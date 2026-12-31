@@ -1,3 +1,4 @@
+pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
@@ -8,7 +9,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::{OmniError, Result};
+use crate::error::Result;
 
 /// Supported database engines across OmniDB clients and local manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,7 +118,7 @@ pub async fn connect_driver(config: &ConnectionConfig) -> Result<Arc<dyn Databas
             Ok(Arc::new(mysql::MySqlDriver::connect(config).await?))
         }
         DatabaseEngine::Postgres => Ok(Arc::new(postgres::PostgresDriver::connect(config).await?)),
-        other => Err(OmniError::UnsupportedEngine(other.to_string())),
+        DatabaseEngine::MongoDb => Ok(Arc::new(mongo::MongoDriver::connect(config).await?)),
     }
 }
 
