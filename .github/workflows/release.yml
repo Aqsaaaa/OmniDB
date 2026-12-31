@@ -121,10 +121,11 @@ jobs:
       - name: Build release binaries
         run: cargo build --release -p omnidb-native -p omnidb-server
 
-      - name: Build Inno Setup installer and portable zip
+      - name: Build WiX v4 MSI installer and portable zip
         shell: pwsh
         run: |
           $ver = "${{ needs.resolve-version.outputs.version }}"
+          $msiVer = ($ver -split '-')[0]
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
 
           $stage = "dist/omnidb-v$ver-windows-x86_64"
@@ -133,9 +134,9 @@ jobs:
           Copy-Item target/release/omnidb-server.exe $stage/
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/windows/omnidb-v$ver-windows-x86_64.zip" -Force
 
-          choco install innosetup --no-progress -y
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=$ver" packaging/windows/omnidb.iss
+          dotnet tool install --global wix --version 4.0.6
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix build packaging/windows/omnidb.wxs -arch x64 -d "AppVersion=$msiVer" -o "dist/windows/omnidb-v$ver-windows-x86_64.msi"
 
       - name: Upload Windows installers
         uses: actions/upload-artifact@v4

@@ -1,0 +1,65 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="OmniDB"
+    Manufacturer="OmniDB"
+    Version="$(var.AppVersion)"
+    UpgradeCode="8F9F4E2D-6D4B-4E12-9C1E-4E7A0B5C1D2A"
+    Scope="perUser">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of OmniDB is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="OmniDB" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="OmniDB" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="OmniDbBinaries" Guid="3B7E5C4A-9A21-4F3A-8C52-1D4E7B9F2A10">
+        <File Id="OmniDbNativeExe" Source="target\release\omnidb-native.exe" />
+        <File Id="OmniDbServerExe" Source="target\release\omnidb-server.exe" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\OmniDB"
+          Name="installed"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents" Directory="ApplicationProgramsFolder">
+      <Component Id="ApplicationShortcuts" Guid="7C2A9E11-4B63-4D8F-A021-5E8C3F1A9B44">
+        <Shortcut
+          Id="OmniDbDesktopShortcut"
+          Name="OmniDB (Desktop)"
+          Description="Launch OmniDB native desktop client"
+          Target="[INSTALLFOLDER]omnidb-native.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut
+          Id="OmniDbServerShortcut"
+          Name="OmniDB (Web Server)"
+          Description="Start OmniDB local WebGUI server"
+          Target="[INSTALLFOLDER]omnidb-server.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\OmniDB\Shortcuts"
+          Name="installed"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="OmniDB" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+</Wix>

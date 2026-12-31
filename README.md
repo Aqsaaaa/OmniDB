@@ -238,7 +238,7 @@ OmniDB/
 │   └── native/                   # Pure Rust egui / eframe desktop client
 ├── docs/
 │   └── screenshots/              # UI showcase previews (WebGUI, Native, Modals)
-├── packaging/                    # Linux (.deb/.rpm/.tar.gz), Windows (Inno), macOS (Info.plist)
+├── packaging/                    # Linux (.deb/.rpm/.tar.gz), Windows (WiX MSI), macOS (Info.plist)
 └── .github/workflows/            # CI check & multi-platform release installer CD
 ```
 
@@ -278,7 +278,7 @@ Automated GitHub Actions workflows live in `.github/workflows/`:
 - **`ci.yml`**: Runs on pushes and pull requests to `main` — builds `apps/web`, runs `cargo check --workspace`, and executes `cargo test -p omnidb-core`.
 - **`release.yml`**: Triggers on version tags (e.g. `v1.0.0`) or manual `workflow_dispatch`, builds release binaries for all platforms, packages installers, generates `SHA256SUMS.txt`, and publishes a GitHub Release:
   - **Linux (`x86_64`)**: `.deb`, `.rpm`, and portable `.tar.gz` (with `install.sh` + `.desktop` entry)
-  - **Windows (`x86_64`)**: Inno Setup installer (`-setup.exe`, non-admin per-user default) and portable `.zip`
+  - **Windows (`x86_64`)**: WiX v4 MSI installer (`-windows-x86_64.msi`, non-admin per-user) and portable `.zip`
   - **macOS (`arm64`)**: `OmniDB.app` packaged as `.dmg` and portable `.tar.gz`
 
 To publish the `v1.0.0` release:
