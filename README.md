@@ -130,23 +130,43 @@ Typography uses `Space Grotesk` (headings), `Geist` (UI copy), and `Space Mono` 
    - Tabbed output for **Data Table**, **JSON Tree**, and **Snapshot History**.
    - **Scrollable bottom error console**: keeps long SQL/connection errors out of the way below the workspace with dismiss (`×`) and 1-click localhost recovery controls.
 
+   | WebGUI (React) | Native Desktop (egui) |
+   | --- | --- |
+   | ![Query Editor WebGUI](docs/screenshots/web-query-editor.png) | ![Query Editor Native](docs/screenshots/native-query-editor.png) |
+
 2. **Localhost Engine Manager**
    - Live engine status cards for PostgreSQL, MariaDB, MongoDB, and SQLite showing installed binary path, PID, port availability, and 1-click **Start & Connect** / **Stop** controls.
    - Contextual **Project Auto-Boot (`.env`)** sidebar to scan project paths and switch active database instances with one click.
 
+   | WebGUI (React) | Native Desktop (egui) |
+   | --- | --- |
+   | ![Localhost Engine Manager WebGUI](docs/screenshots/web-localhost-manager.png) | ![Localhost Engine Manager Native](docs/screenshots/native-localhost-manager.png) |
+
 3. **Auto-Layout ERD & Visual SQL Maker**
-   - Live exported diagram generated directly by OmniDB's ERD renderer:
+   - Toggleable **Dagre LR / TB** layout (Web), draggable entity cards, FK connector lines, SVG/PNG export, and real-time `SELECT` / `CREATE TABLE` visual builder.
+
+   | WebGUI (React Flow + Dagre) | Native Desktop (egui::Painter) |
+   | --- | --- |
+   | ![ERD & SQL Maker WebGUI](docs/screenshots/web-erd-sql-maker.png) | ![ERD & SQL Maker Native](docs/screenshots/native-erd-sql-maker.png) |
+
+   - Sample diagram exported directly by OmniDB's ERD renderer:
 
    ![OmniDB Exported ERD](omnidb-erd.svg)
-
-   - Toggleable **Dagre LR / TB** layout (Web), draggable entity cards, FK connector lines, SVG/PNG export, and real-time `SELECT` / `CREATE TABLE` visual builder.
 
 4. **Cross-Engine Migrator & Schema Diff**
    - Workspace shell for MySQL/MariaDB → PostgreSQL dialect conversion previews, ordered export pipeline view, and local-to-remote schema diff output. *(Full automated AST translation and live remote diff execution are planned for Phase 3.)*
 
+   | WebGUI (React) | Native Desktop (egui) |
+   | --- | --- |
+   | ![Cross-Engine Migrator WebGUI](docs/screenshots/web-migrator-diff.png) | ![Cross-Engine Migrator Native](docs/screenshots/native-migrator-diff.png) |
+
 5. **Security & Safety Modals**
    - **Add Connection Modal**: Driver picker, connection test button (`POST /api/connections/test`), OS Keychain notice, and inline 1-click local engine auto-start on `Connection refused`.
    - **Destructive Query Modal**: Displays the flagged statement badge (`DELETE WITHOUT WHERE`, `TRUNCATE TABLE`, `DROP OBJECT`), prepares an automatic snapshot, and offers instant rollback to previous snapshots.
+
+   | Add Connection (OS Keychain) | Destructive Query Guard & Rollback |
+   | --- | --- |
+   | ![Add Connection Modal](docs/screenshots/modal-connection-keychain.png) | ![Destructive Query Modal](docs/screenshots/modal-destructive-rollback.png) |
 
 ---
 
@@ -220,6 +240,8 @@ OmniDB/
 │   │       └── state.rs          # AppState, auto-boot on connect, connections.json persistence
 │   ├── server/                   # Axum REST/WS server + rust-embed static bundle
 │   └── native/                   # Pure Rust egui / eframe desktop client
+├── docs/
+│   └── screenshots/              # UI showcase previews (WebGUI, Native, Modals)
 └── omnidb-erd.svg                # Sample SVG exported from OmniDB's ERD canvas
 ```
 
@@ -258,3 +280,4 @@ OmniDB/
 - [x] **Phase 2**: Time-Travel Snapshots & rollback, `.env` Project-Aware Auto-Boot, Native `egui::Painter` ERD & SQL Maker, Web React Flow + Dagre ERD & Visual SQL Builder
 - [x] **Usability Improvements**: Zero-`sudo` auto-boot on `Connection refused`, persistent `connections.json`, multi-statement SQL execution, server-level database discovery with persistent `USE`, nested **Server → Database → Table** sidebar tree, full-width sortable data table, and scrollable bottom error console
 - [ ] **Phase 3**: Embedded DuckDB cross-database live joins, full SQL AST cross-engine migrator (`sqlparser-rs`), live local-to-remote schema diff generator, and disk-persisted `zstd` snapshot compression
+
