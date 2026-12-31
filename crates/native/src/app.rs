@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui;
 use omnidb_core::manager::{detect_local_engines, start_local_engine, LocalEngineSummary};
@@ -20,6 +20,70 @@ pub enum DockTab {
     LocalhostEngine,
     ErdSqlMaker,
     MigratorDiff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlBuilderMode {
+    Select,
+    CreateTable,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateColumnDraft {
+    pub name: String,
+    pub data_type: String,
+    pub primary_key: bool,
+    pub not_null: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlBuilderState {
+    pub mode: SqlBuilderMode,
+    pub base_table: String,
+    pub selected_columns: Vec<String>,
+    pub join_enabled: bool,
+    pub join_type: String,
+    pub join_table: String,
+    pub join_on: String,
+    pub where_clause: String,
+    pub group_by: String,
+    pub order_by: String,
+    pub limit: String,
+    pub create_table_name: String,
+    pub create_columns: Vec<CreateColumnDraft>,
+}
+
+impl Default for SqlBuilderState {
+    fn default() -> Self {
+        Self {
+            mode: SqlBuilderMode::Select,
+            base_table: "users".to_string(),
+            selected_columns: vec!["users.id".to_string(), "users.full_name".to_string()],
+            join_enabled: true,
+            join_type: "INNER JOIN".to_string(),
+            join_table: "invoices".to_string(),
+            join_on: "users.id = invoices.user_id".to_string(),
+            where_clause: String::new(),
+            group_by: String::new(),
+            order_by: String::new(),
+            limit: "50".to_string(),
+            create_table_name: "audit_logs".to_string(),
+            create_columns: vec![
+                CreateColumnDraft {
+                    name: "id".to_string(),
+                    data_type: "UUID".to_string(),
+                    primary_key: true,
+                    not_null: true,
+                },
+                CreateColumnDraft {
+                    name: "action".to_string(),
+                    data_type: "VARCHAR(120)".to_string(),
+                    primary_key: false,
+                    not_null: true,
+                },
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -162,7 +226,8 @@ pub struct OmniDbApp {
     pub busy: bool,
     pub form: AddConnectionForm,
     pub local_engines: Vec<LocalEngineSummary>,
-    pub erd_compact: bool,
+    pub erd_node_positions: HashMap<String, egui::Pos2>,
+    pub sql_builder: SqlBuilderState,
     pub migrator_pg_output: String,
     pub diff_output: String,
 }
@@ -391,7 +456,8 @@ impl OmniDbApp {
             busy: false,
             form: AddConnectionForm::default(),
             local_engines: Vec::new(),
-            erd_compact: false,
+            erd_node_positions: HashMap::new(),
+            sql_builder: SqlBuilderState::default(),
             migrator_pg_output: "INTEGER GENERATED ALWAYS AS IDENTITY | BOOLEAN DEFAULT FALSE | \"users\".\"email\"".to_string(),
             diff_output: "+ ALTER TABLE \"public\".\"invoices\" ADD COLUMN \"tax_rate\" NUMERIC(5,2) NOT NULL DEFAULT 11.00;".to_string(),
         }
